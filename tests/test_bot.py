@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 
 from seabattle.board import SunkShip, random_board, shot_zone
-from seabattle.bot import Bot, EnemyModel, zone_sums
+from seabattle.bot import (
+    Bot, EnemyModel, Strategy, load_strategy, place_fleet, placement_styles, zone_sums,
+)
 from seabattle.rules import Game, ReconAnswered, ShotAnswered
 from seabattle.simulate import play_game, simulate, simulate_thresholds, summarize
 
@@ -152,3 +154,33 @@ def test_recon_schedule_in_real_game(fleet, cfg):
         game.play_turn()
     recon = [a[0] for n, a, _ in players[0].log if n == "observe" and isinstance(a[0], ReconAnswered)]
     assert len(recon) == 4 and {e.side for e in recon} == {0}
+
+
+def test_placement_styles_are_normalized(cfg):
+    for name, style in placement_styles(cfg).items():
+        assert style.mean() == pytest.approx(1), name
+
+
+@pytest.mark.parametrize("name,certain", [("в верхней половине", True), ("случайно", False)])
+def test_bot_reads_placement_style(fleet, cfg, name, certain):
+    """Все находки сверху – бот узнаёт манеру; находки везде – остаётся при сомнениях."""
+    model = EnemyModel(fleet, cfg, Strategy(reading=0.3))
+    rng = np.random.default_rng(4)
+    for i in range(60):
+        model.probabilities()
+        model._stale = 1000
+        row = int(rng.integers(50)) if certain or i % 2 else 50 + int(rng.integers(50))
+        cell = row * 100 + int(rng.integers(100))
+        hit = (i % 3 == 0) if certain else (i % 3 == 0 and i % 2 == 0) or i % 6 == 1
+        if not model.water[model._p([cell])[0]]:
+            model.shot((cell,), (cell,) if hit else (), (), False)
+    weights = dict(zip(model.style_names, model.style_weights()))
+    assert max(weights, key=weights.get) == name
+
+
+def test_trained_strategy_is_loaded_and_used(fleet, cfg):
+    trained = load_strategy()
+    assert trained != Strategy() and trained.reading > 0
+    boards = [place_fleet(fleet, cfg, np.random.default_rng(s), trained) for s in (0, 1)]
+    bots = [Bot(fleet, cfg, s, boards[s], np.random.default_rng(s), trained) for s in (0, 1)]
+    assert Game(fleet, cfg, bots, boards).run().reason == "area"

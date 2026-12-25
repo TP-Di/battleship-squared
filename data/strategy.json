@@ -1,0 +1,21 @@
+{
+  "strategy": {
+    "guns": 0.112,
+    "carriers": 0.279,
+    "size": -0.509,
+    "recon_cells": 0.587,
+    "torpedo_gain": 6.645,
+    "torpedo_late": 38.135,
+    "repair_left": 3.146,
+    "repair_late": 146.456,
+    "placement": -0.271,
+    "edges": 0.827,
+    "reading": 0.3
+  },
+  "check": {
+    "games": 1000,
+    "win_share": 0.57,
+    "error": 0.0307,
+    "margin_cells": 15.2
+  }
+}

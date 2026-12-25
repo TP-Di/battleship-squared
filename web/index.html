@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Морской бой 100×100</title>
+<meta name="claude:search" content="Игра «Морской бой» на поле 100×100 против обученного бота. Игрок расставляет 40 исторических кораблей, ведёт разведку, стреляет, даёт залпы, пускает торпеды и наносит ядерный удар по сектору. Оформлено как морская карта, партия сохраняется в браузере. Battleship, naval strategy game.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Old+Standard+TT:wght@400;700&family=PT+Sans:wght@400;700&display=swap">
+<style>
+:root{color-scheme:light dark;--sea:light-dark(#a8d5e3,#123c49);--deep:light-dark(#d9eef4,#0d2c36);--paper:light-dark(#f7ecc9,#2b2716);--ink:light-dark(#17262b,#ecf3f2);--soft:light-dark(#3f565d,#a9c2c7);--line:light-dark(#6fa9bb,#2d6675);--hit:light-dark(#c2127a,#ff63b4);--hull:light-dark(#6d98a5,#4a8798);--sunk:light-dark(#22383f,#d8e6e4);--miss:light-dark(#4f8596,#5f9fb0);--btn:light-dark(#17262b,#ecf3f2);--btnink:light-dark(#fff,#0d2c36)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--sea);color:var(--ink);font:16px/1.5 "PT Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Old Standard TT",Georgia,serif;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(28px,4vw,40px)}h2{font-size:22px}p{margin:0}
+main{max-width:1240px;margin:auto;padding:16px max(2vw,16px) 40px}
+.top{display:flex;flex-wrap:wrap;gap:6px 28px;align-items:baseline;justify-content:space-between;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:16px 20px;align-items:start}
+canvas{display:block;width:100%;aspect-ratio:1;background:var(--deep);border:2px solid var(--ink);touch-action:manipulation}
+#main{cursor:crosshair}
+.order{background:var(--paper);border:2px solid var(--ink);border-bottom:0;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-height:68px}
+.order p{flex:1 1 230px}.order b{font:700 21px/1.15 "Old Standard TT",Georgia,serif;display:block}
+button,select{font:700 16px/1.1 "PT Sans",sans-serif;min-height:44px;padding:6px 14px;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:0;cursor:pointer}
+select{background:var(--paper)}button.go{background:var(--btn);color:var(--btnink)}button[aria-pressed=true]{background:var(--hit);border-color:var(--hit);color:light-dark(#fff,#2b0418)}
+button:disabled{opacity:.45;cursor:default}:focus-visible{outline:3px solid var(--hit);outline-offset:2px}
+label{display:flex;gap:8px;align-items:center;min-height:44px}label input{width:20px;height:20px;accent-color:var(--hit)}
+.score{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;align-items:center;font-variant-numeric:tabular-nums}
+.score i{height:10px;background:var(--deep);display:block}.score i u{display:block;height:100%;background:var(--hit);width:0}.score i u.b{background:var(--sunk)}
+.side{display:grid;gap:14px}.below{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px 20px;margin-top:16px}#repair{margin-top:8px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#log{margin:0;padding:0;list-style:none;height:190px;overflow-y:auto;background:var(--paper);padding:8px 12px;font-size:15px;line-height:1.4}
+#log li{padding:3px 0;border-bottom:1px solid var(--line)}#log .me{font-weight:700}
+.fleet{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px;margin:4px 0 0;padding:0;list-style:none}.fleet .x{text-decoration:line-through;color:var(--soft)}
+details{background:var(--paper);padding:10px 14px}summary{cursor:pointer;font-weight:700;min-height:28px}details ul{margin:8px 0 0;padding-left:20px}details li{margin:4px 0}
+.key{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:8px}.key i{display:inline-block;width:13px;height:13px;margin-right:6px;border:1px solid var(--ink);vertical-align:-2px}
+#end{background:var(--paper);border:2px solid var(--ink);padding:16px 18px;margin-bottom:14px}#end p{margin-top:6px;max-width:75ch}
+[hidden]{display:none!important}
+@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.order{position:sticky;top:0;z-index:2}.own{max-width:420px}}
+@media(max-width:600px){button,select{padding:6px 10px;font-size:15px}.order b{font-size:19px}}
+</style></head><body>
+<main>
+<div class="top"><h1>Морской бой 100×100</h1><div class="row"><button id="fresh">Новая партия</button></div></div>
+<section id="end" hidden></section>
+<div class="grid">
+<div>
+  <div class="order"><p id="order" aria-live="polite"></p><div class="row" id="tools"></div></div>
+  <canvas id="main" tabindex="0" role="application" aria-label="Поле 100 на 100. Стрелки двигают прицел, Enter стреляет."></canvas>
+  <p class="key" id="key"></p>
+  <div class="below">
+    <div id="logbox" hidden><h2>Журнал</h2><ul id="log" style="margin-top:6px"></ul></div>
+    <div id="fleetbox" hidden><h2>Флот бота</h2><ul class="fleet" id="fleet"></ul></div>
+  </div>
+</div>
+<div class="side">
+  <div class="score" id="score" hidden><span>Вы</span><i><u id="ub"></u></i><b id="un"></b><span>Бот</span><i><u class="b" id="bb"></u></i><b id="bn"></b></div>
+  <div><h2>Прицел</h2><canvas id="lens" style="margin-top:6px" aria-label="Увеличенный участок поля"></canvas></div>
+  <div class="own" id="ownbox" hidden><h2>Ваш флот</h2><canvas id="own" style="margin-top:6px" role="img" aria-label="Ваше поле"></canvas>
+    <div class="row"><label><input type="checkbox" id="auto" checked>Ремонт автоматически</label><button id="repair">Ремонт при ударе</button></div></div>
+  <details><summary>Правила кратко</summary><ul id="rules"></ul></details>
+</div></div>
+</main>
+<script>/*ENGINE*/</script>
+<script>/*BOT*/</script>
+<script>/*DATA*/</script>
+<script>/*UI*/</script>
+</body></html>

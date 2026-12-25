@@ -5,22 +5,89 @@
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
-from .board import COLUMN, ROW, Board, sector_of, zone_extent
-from .fleet import Config, Fleet
+from .board import COLUMN, ROW, Board, random_board, sector_of, zone_extent
+from .fleet import DATA_DIR, Config, Fleet
 from .rules import Event, ReconAnswered, Repaired, ShotAnswered, TurnStarted
 
 # После стольких новых пустых клеток общая карта пересчитывается.
 STALE_LIMIT = 20
-# Торпеда уходит при таком ожидаемом числе попаданий либо в поздней стадии.
-TORPEDO_GAIN = 6.0
-TORPEDO_LATE_TURN = 150
-# Ремонт: корабль почти потоплен либо партия на исходе.
-REPAIR_LATE_TURN = 200
+# Ответы о соседних клетках зависят друг от друга, поэтому каждый весит меньше единицы.
+EVIDENCE = 0.5
+# Поиск меняется, когда вероятность случайной расстановки ниже этой.
+DOUBT = 0.1
+STRATEGY_FILE = DATA_DIR / "strategy.json"
+
+
+@dataclass(frozen=True)
+class Strategy:
+    """Склонности бота. Нулевые веса означают игру только на число попаданий."""
+
+    guns: float = 0.0            # ценность кораблей с навыком калибра
+    carriers: float = 0.0        # ценность авианосцев
+    size: float = 0.0            # предпочтение крупных кораблей (со знаком «–» – мелких)
+    recon_cells: float = 0.0     # разведка: вес ожидаемого числа клеток в секторе
+    torpedo_gain: float = 6.0    # торпеда уходит при таком ожидании попаданий
+    torpedo_late: float = 150.0  # или начиная с этого своего хода
+    repair_left: float = 2.0     # ремонт, когда у корабля осталось столько клеток
+    repair_late: float = 200.0   # или начиная с этого своего хода
+    placement: float = 0.0       # расстановка: > 0 – по разным секторам, < 0 – кучно
+    edges: float = 0.0           # расстановка: > 0 – ближе к краям поля, < 0 – к центру
+    reading: float = 0.0         # доверие к тому, что у противника есть манера расстановки
+
+
+def load_strategy(path: Path | None = None) -> Strategy:
+    """Обученная стратегия из data/strategy.json."""
+    return Strategy(**json.loads((path or STRATEGY_FILE).read_text(encoding="utf-8"))["strategy"])
+
+
+def placement_styles(cfg: Config) -> dict[str, np.ndarray]:
+    """Манеры расстановки: во сколько раз чаще корабль стоит в клетке, чем в среднем."""
+    n, k = cfg.board_size, cfg.sector_size
+    rows, cols = np.divmod(np.arange(n * n), n)
+    edge = np.minimum(np.minimum(rows, cols), np.minimum(n - 1 - rows, n - 1 - cols))
+    line = np.minimum(np.minimum(rows % k, k - 1 - rows % k),
+                      np.minimum(cols % k, k - 1 - cols % k))
+    regions = {
+        "по краям поля": edge < n // 10, "в центре поля": edge >= n // 4,
+        "по границам секторов": line < 2, "внутри секторов": line >= 2,
+        "в верхней половине": rows < n // 2, "в нижней половине": rows >= n // 2,
+        "в левой половине": cols < n // 2, "в правой половине": cols >= n // 2,
+    }
+    styles = {"случайно": np.ones(n * n)}
+    for name, region in regions.items():
+        inside = region.mean()
+        share = inside + 0.6 * (1 - inside)  # такая доля кораблей попадает в область
+        styles[name] = np.where(region, share / inside, (1 - share) / (1 - inside))
+    return styles
+
+
+def place_fleet(fleet: Fleet, cfg: Config, rng: np.random.Generator, strategy: Strategy,
+                candidates: int = 12) -> Board:
+    """Лучшая по вкусу стратегии из нескольких случайных расстановок."""
+    if not strategy.placement and not strategy.edges:
+        return random_board(fleet, cfg, rng)
+    boards = [random_board(fleet, cfg, rng) for _ in range(candidates)]
+    middle = (cfg.board_size - 1) / 2
+    sectors, edges = [], []
+    for board in boards:
+        cells = np.array([x for ship in board.placement.values() for x in ship])
+        rows, cols = np.divmod(cells, cfg.board_size)
+        sectors.append(len({sector_of(int(x), cfg) for x in cells}))
+        edges.append(np.maximum(abs(rows - middle), abs(cols - middle)).mean())
+
+    def scale(values) -> np.ndarray:
+        values = np.array(values, float)
+        return (values - values.mean()) / (values.std() + 1e-9)
+
+    score = strategy.placement * scale(sectors) + strategy.edges * scale(edges)
+    return boards[int(score.argmax())]
 
 
 @dataclass(frozen=True)
@@ -61,8 +128,13 @@ def _ship_classes(fleet: Fleet) -> list[_ShipClass]:
 class EnemyModel:
     """Представление о флоте противника, построенное только из объявлений."""
 
-    def __init__(self, fleet: Fleet, cfg: Config) -> None:
+    def __init__(self, fleet: Fleet, cfg: Config, strategy: Strategy = Strategy()) -> None:
         self.cfg = cfg
+        bonus = {"main_caliber": strategy.guns, "caliber": strategy.guns,
+                 "aviation": strategy.carriers}
+        self._ship_value = {
+            s.id: float(np.exp(strategy.size * np.log(s.area) + bonus.get(s.skill, 0.0)))
+            for s in fleet.ships}
         self.n = n = cfg.board_size
         self.classes = _ship_classes(fleet)
         self._armored = np.array([c.armored for c in self.classes])
@@ -70,6 +142,8 @@ class EnemyModel:
         self.width = w = n + 2 * self.pad
         rows, cols = np.divmod(np.arange(n * n), n)
         self._to_pad = (rows + self.pad) * w + cols + self.pad
+        self._from_pad = np.zeros(w * w, np.intp)
+        self._from_pad[self._to_pad] = np.arange(n * n)
         # Состояние хранится на поле с каймой; кайма считается пустой водой.
         self.water = np.ones(w * w, bool)          # корабля нет точно
         self.water[self._to_pad] = False
@@ -87,6 +161,14 @@ class EnemyModel:
         self._table_stale = True
         self._local_stale = True
         self._stale = STALE_LIMIT
+        styles = placement_styles(cfg)
+        self.style_names = tuple(styles)
+        self._styles = np.array(list(styles.values()))
+        others = len(styles) - 1
+        self._reading = strategy.reading > 0
+        self._style_log = np.log(np.array(
+            [1 - strategy.reading] + [strategy.reading / others] * others) + 1e-300)
+        self._chance: np.ndarray | None = None  # вероятность корабля в клетке на карте поиска
         self._presence: np.ndarray | None = None   # вероятность корабля в секторе
         self._build_rectangles()
 
@@ -101,7 +183,35 @@ class EnemyModel:
         r = np.arange(sr * k, sr * k + k)[:, None]
         return self._to_pad[(r * n + np.arange(sc * k, sc * k + k)).ravel()]
 
+    def style_weights(self) -> np.ndarray:
+        """Насколько вероятна каждая манера расстановки после всех ответов."""
+        weights = np.exp(self._style_log - self._style_log.max())
+        return weights / weights.sum()
+
+    def _learn_from_recon(self, sector: int, found: bool) -> None:
+        if not self._reading or self._chance is None:
+            return
+        expected = np.clip(self._sector_even[:, sector], 1e-9, 5.0)
+        self._style_log += EVIDENCE * (np.log(1 - np.exp(-expected)) if found else -expected)
+
+    def _learn_from_shot(self, missed: np.ndarray, fresh: np.ndarray) -> None:
+        """Промахи и первые попадания в новые корабли меняют мнение о манере."""
+        if not self._reading or self._chance is None:
+            return
+        chance = np.minimum(self._chance[missed], 0.3)
+        factors = self._styles[:, self._from_pad[missed]] / self._style_norm[:, None]
+        # Клетки одного залпа зависимы: общий вес промахов ограничен.
+        weight = EVIDENCE / max(len(missed) ** 0.5, 1)
+        self._style_log += weight * np.log(
+            np.maximum(1 - chance * factors, 1e-3) / (1 - chance)).sum(1)
+        new = fresh[~(self.near[fresh] | self.known[fresh])]
+        if len(new):
+            self._style_log += EVIDENCE * np.log(
+                self._styles[:, self._from_pad[new]].mean(1) / self._style_norm)
+
     def recon(self, sector: int, found: bool) -> None:
+        if not self._recon_done[sector]:
+            self._learn_from_recon(sector, found)
         if found:
             self.sector_yes[sector] = not self.known[self._sector_cells(sector)].any()
         else:
@@ -115,6 +225,8 @@ class EnemyModel:
         fresh = self._p(hits)
         missed = cells[~self.known[cells] & ~self.water[cells]]
         missed = missed[~np.isin(missed, fresh)]
+        if not ricochet:
+            self._learn_from_shot(missed, fresh)
         if ricochet:
             self.ricochet[cells] = True
             self.armor_only[missed] = True
@@ -180,6 +292,11 @@ class EnemyModel:
     def _build_table(self) -> None:
         """Все положения живых кораблей, накрывающие опорную клетку."""
         size = max((len(c.orientations[0]) for c in self.classes if self._alive(c)), default=1)
+        # Ценность клетки корабля каждого класса, наибольшая равна единице.
+        worth = np.array([
+            np.mean([self._ship_value[i] for i in c.ship_ids if i not in self.sunk] or [0.0])
+            for c in self.classes])
+        self._worth = worth / max(worth.max(), 1e-12)
         kinds: dict[tuple[bool, bool], list] = {}
         for ci, cls in enumerate(self.classes):
             alive = self._alive(cls)
@@ -267,7 +384,8 @@ class EnemyModel:
             total += weight.sum()
             by_class += np.bincount(cls, weight, len(self.classes))
             density += np.bincount(
-                index.ravel(), (mask * weight[:, None]).ravel(), self.width ** 2)
+                index.ravel(), (mask * (weight * self._worth[cls])[:, None]).ravel(),
+                self.width ** 2)
         if total > 0:
             density /= total
             by_class /= total
@@ -323,11 +441,13 @@ class EnemyModel:
 
     def _update_search(self) -> None:
         """Ожидаемое число клеток ещё не найденных кораблей в каждой клетке."""
+        if self._table_stale:
+            self._build_table()
         n = self.n
         near = self.known | self.near
         integrals: dict = {}
         windows: dict = {}   # занятые клетки в каждом прямоугольнике h×w
-        area = touches = 0.0
+        area = touches = plain = 0.0
         deposits: dict = {}  # вес каждого прямоугольника h×w по его углу
 
         def window(key, h: int, w: int) -> np.ndarray:
@@ -354,13 +474,15 @@ class EnemyModel:
             count = sum(int(np.count_nonzero(v)) for v in valid)
             if not count:
                 continue
-            area += expected * len(cls.orientations[0])
+            worth = self._worth[ci]
+            area += expected * len(cls.orientations[0]) * worth
+            plain += expected * len(cls.orientations[0])
             height, width, _ = self._forms[ci][0]
             k = self.cfg.sector_size
             touches += expected * (1 + (height - 1) / k) * (1 + (width - 1) / k)
             for ok, (_, _, rects) in zip(valid, self._forms[ci]):
                 rows, cols = ok.shape
-                spread = ok * np.float32(expected / count)
+                spread = ok * np.float32(expected / count * worth)
                 for r, c, h, w in rects:
                     place = (cls.stealth, h, w)
                     if place not in deposits:
@@ -377,9 +499,24 @@ class EnemyModel:
             target[:-h, w:] -= spread
             target[h:, w:] += spread
         base = np.maximum(diff.cumsum(0, dtype=np.float64).cumsum(1)[:n, :n], 0)
+        if self._reading:
+            # Карта без учёта манеры: от неё отсчитываются все манеры. Делитель
+            # учитывает, где корабли ещё могут стоять: общее их число известно.
+            even = base.ravel() * (plain / area if area else 0.0)
+            self._style_norm = np.maximum(self._styles @ even / max(even.sum(), 1e-12), 1e-9)
+            self._chance = np.zeros(self.width ** 2)
+            self._inner(self._chance)[:] = even.reshape(n, n)
+            k, m = self.cfg.sector_size, self.cfg.sectors_per_side
+            self._sector_even = (
+                (self._styles * even).reshape(-1, m, k, m, k).sum((2, 4)).reshape(-1, m * m)
+                / self._style_norm[:, None] / (cells_per_touch * (plain / area if area else 1.0)))
+            weights = self.style_weights()
+            if weights[0] < DOUBT:  # иначе случайные совпадения сбивали бы поиск
+                base *= ((weights / self._style_norm) @ self._styles).reshape(n, n)
         k, m = self.cfg.sector_size, self.cfg.sectors_per_side
         touching = base.reshape(m, k, m, k).sum((1, 3)) / cells_per_touch
         self._presence = 1 - np.exp(-touching)
+        self._promise = base.reshape(m, k, m, k).sum((1, 3)).ravel()
         # Ответ «есть» повышает вероятность: в секторе точно кто-то стоит.
         boost = np.where(self.sector_yes.reshape(m, m) & (touching > 1e-9),
                          1 / np.maximum(self._presence, 0.02), 1.0)
@@ -399,7 +536,7 @@ class EnemyModel:
             self._update_search()
 
     def probabilities(self) -> np.ndarray:
-        """Вероятность нового попадания в каждой клетке поля."""
+        """Вероятность нового попадания в каждой клетке, взвешенная ценностью корабля."""
         self.refresh()
         free = ~(self.water | self.known | self.near)
         local = np.minimum(self._local, 1.0)
@@ -447,10 +584,11 @@ class Bot:
     """Алгоритмический соперник."""
 
     def __init__(self, fleet: Fleet, cfg: Config, side: int, own_board: Board,
-                 rng: np.random.Generator) -> None:
+                 rng: np.random.Generator, strategy: Strategy = Strategy()) -> None:
+        self.strategy = strategy
         self.fleet, self.cfg, self.side = fleet, cfg, side
         self._own = own_board
-        self.model = EnemyModel(fleet, cfg)
+        self.model = EnemyModel(fleet, cfg, strategy)
         n = cfg.board_size
         # Малый постоянный шум разрешает ничьи между равными клетками.
         self._noise = rng.random((n, n)) * 1e-6
@@ -475,7 +613,10 @@ class Bot:
         return cell, float(sums.flat[cell])
 
     def choose_sector(self) -> int:
-        return int((self.model.recon_gain() + self._sector_noise).argmax())
+        gain = self.model.recon_gain()
+        if self.strategy.recon_cells:
+            gain = gain * np.exp(self.strategy.recon_cells * np.log(self.model._promise + 0.1))
+        return int((gain + self._sector_noise).argmax())
 
     def choose_nuke(self) -> int:
         k, m = self.cfg.sector_size, self.cfg.sectors_per_side
@@ -498,7 +639,7 @@ class Bot:
         value = self.model.probabilities()
         options = [(*self._best(value, "torpedo", axis), axis) for axis in (ROW, COLUMN)]
         cell, gain, axis = max(options, key=lambda o: o[1])
-        if gain < TORPEDO_GAIN and self._turn < TORPEDO_LATE_TURN:
+        if gain < self.strategy.torpedo_gain and self._turn < self.strategy.torpedo_late:
             return None
         return ship_ids[0], cell, axis
 
@@ -511,7 +652,8 @@ class Bot:
                 continue
             ship = self.fleet.by_id[sid]
             left = ship.area - len(hits)
-            urgent = left <= 2 or ship.skill == "repair" or self._turn >= REPAIR_LATE_TURN
+            urgent = (left <= self.strategy.repair_left or ship.skill == "repair"
+                      or self._turn >= self.strategy.repair_late)
             if urgent and (best is None or ship.area > best[0]):
                 best = (ship.area, hits[:limit])
         return best[1] if best else None

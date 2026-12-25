@@ -48,6 +48,10 @@ class PaperHuman:
         if m := re.search(r"сектор (\d-\d)\. Есть", prompt):
             return "есть" if self.board.answer_recon(parse_sector(m[1], self.cfg)) else "нет"
         if prompt.startswith("Бот: "):
+            if self.lines and "неоднозначно" in self.lines[-1]:
+                # Программа просит уточнить контур: указать клетку потопленного.
+                return re.sub(r"п(\d+)", lambda m: f"п{m[1]}:" + format_cell(
+                    self.board.placement[int(m[1])][0], self.cfg), self.inputs[-1])
             return self.answer(prompt)
         if prompt.startswith(("Разведка", "Ядерный")):
             return f"{len(self.prompts) % 10}-{len(self.prompts) // 10 % 10}"
@@ -175,8 +179,8 @@ class Dialogue:
 
 
 def first_bot_shot(data, fleet, cfg):
-    from seabattle.bot import Bot
-    bot = Bot(fleet, cfg, 1, None, np.random.default_rng([data["seed"], 1]))
+    from seabattle.bot import Bot, load_strategy
+    bot = Bot(fleet, cfg, 1, None, np.random.default_rng([data["seed"], 1]), load_strategy())
     return bot.choose_shot()
 
 

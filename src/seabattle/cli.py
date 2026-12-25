@@ -28,9 +28,9 @@ import numpy as np
 
 from .board import (
     COLUMN, ROW, Answer, Board, RuleError, SunkShip, check_repair_count, format_cell,
-    format_sector, neighbours, parse_cell, parse_sector, random_board, sector_of,
+    format_sector, neighbours, parse_cell, parse_sector, sector_of,
 )
-from .bot import Bot, EnemyModel
+from .bot import Bot, EnemyModel, load_strategy, place_fleet
 from .fleet import Config, Fleet, load_config, load_fleet, normalize
 from .rules import (
     Event, Game, GameOver, PublicRecord, ReconAnswered, Repaired, Shot, ShotAnswered,
@@ -609,7 +609,7 @@ class _ShotRelay:
 # --- партия ----------------------------------------------------------------
 
 def new_save(fleet: Fleet, cfg: Config, seed: int, human_first: bool) -> dict:
-    board = random_board(fleet, cfg, np.random.default_rng([seed, 0]))
+    board = place_fleet(fleet, cfg, np.random.default_rng([seed, 0]), load_strategy())
     return {
         "format": SAVE_FORMAT, "seed": seed, "human_first": human_first,
         "fleet": _fleet_mark(fleet), "config": asdict(cfg),
@@ -643,7 +643,8 @@ def _build(session: Session, fleet: Fleet) -> tuple[Game, Board]:
     cfg = Config(**data["config"])
     human_side = 0 if data["human_first"] else 1
     board = _unpack_board(data["bot_board"], fleet, cfg)
-    bot = Bot(fleet, cfg, 1 - human_side, board, np.random.default_rng([data["seed"], 1]))
+    bot = Bot(fleet, cfg, 1 - human_side, board, np.random.default_rng([data["seed"], 1]),
+              load_strategy())
     human = HumanPlayer(session, fleet, cfg, human_side)
     paper = PaperFleet(session, fleet, cfg, bot.model, human)
     players = (_ShotRelay(human, paper, human_side), LoggedBot(bot, session))
