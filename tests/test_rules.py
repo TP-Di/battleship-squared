@@ -123,6 +123,13 @@ def test_ship_sunk_during_salvo_does_not_fire(match):
     assert 10 in match.game.records[0].sunk
 
 
+def test_salvo_rejects_ship_that_cannot_fire(match):
+    match.players[0].choose_salvo = lambda ready: (YAMATO, 5050)
+    match.at(10)
+    with pytest.raises(RuleError):
+        match.play()
+
+
 # --- броня -----------------------------------------------------------------
 
 def test_armor_ignores_first_shot_only(match):
@@ -146,6 +153,17 @@ def test_ricochet_from_salvo_hides_cells_but_reports_other_hits(match):
     assert answer.hits and set(answer.hits).isdisjoint(board.placement[KOBUKSON])
     assert not board.hits.intersection(board.placement[KOBUKSON])
     assert board.answer_shot(board.placement[KOBUKSON]).sunk[0].ship_id == KOBUKSON
+
+
+def test_each_armored_ship_has_its_own_armor(match):
+    board = match.boards[1]
+    kobukson, monitor = board.placement[KOBUKSON], board.placement[MONITOR]
+    mercury = board.placement[16]
+    # Один выстрел по двум кораблям: броня первого не прикрывает второй.
+    assert board.answer_shot((kobukson[0], mercury[0])) == Answer(hits=(mercury[0],), ricochet=True)
+    assert board.answer_shot(monitor[:1]) == Answer(ricochet=True)
+    both = board.answer_shot((kobukson[0], monitor[0]))
+    assert both == Answer(hits=tuple(sorted((kobukson[0], monitor[0]))))
 
 
 def test_repeated_shot_reports_only_new_hits(match):
@@ -204,6 +222,23 @@ def test_salvo_goes_on_when_normal_shot_is_lost(match):
     match.at(9)
     match.play(3)
     assert kinds(match) == ["normal", "main_caliber"] + ["caliber"] * 5
+    assert len(match.players[0].seen(ReconAnswered, 0)) == 4
+
+
+def test_torpedo_is_kept_when_normal_shot_is_lost(match):
+    match.players[0].salvo = [9900]
+    match.at(20)
+    match.play(2)
+    match.players[0].torpedoes = [(HUNLEY, 5050, ROW)]
+    match.play()
+    assert kinds(match)[-2:] == ["normal", "torpedo"]  # обычный – ещё из 20-го хода
+
+
+def test_shot_that_sinks_amur_still_triggers_mine(match):
+    amur = match.boards[1].placement[AMUR]
+    match.damage(1, amur[:-1])
+    answer = match.boards[1].answer_shot((amur[-1], 9900))
+    assert answer.mine and answer.sunk[0].ship_id == AMUR
 
 
 def test_each_mine_works_once_and_dies_with_amur(match):
@@ -285,6 +320,26 @@ def test_branders_can_answer_each_other(match):
     assert [e.side for e in match.players[0].seen(ShotAnswered)] == [0, 1, 0]
 
 
+def test_repair_comes_before_last_word(match):
+    """Выстрел топит брандер, когда ранен другой корабль: сначала ремонт."""
+    ford = match.boards[1].placement[FORD]
+    match.damage(1, ford[:3])
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    match.players[1].repairs = [ford[:3]]
+    match.play()
+    order = [type(e) for e in match.players[0].events if isinstance(e, (ShotAnswered, Repaired))]
+    assert order == [ShotAnswered, Repaired, ShotAnswered]
+
+
+def test_repair_is_offered_after_last_word(match):
+    ford = match.boards[0].placement[FORD]
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    match.players[1].last_words = [ford[22]]
+    match.players[0].repairs = [ford[22:24]]
+    match.play()
+    assert match.players[0].seen(Repaired) == [Repaired(0, ford[22:24])]
+
+
 # --- победа ----------------------------------------------------------------
 
 BIG = (FORD, KUZNETSOV, YAMATO, BISMARCK, ENTERPRISE, 37, 27, AKULA, 39)  # 215 клеток
@@ -328,6 +383,21 @@ def test_both_reach_threshold_at_once(match):
     assert over.reason == "area" and min(over.sunk_area) >= 270
     expected = max((0, 1), key=lambda i: (over.sunk_area[i], over.hit_count[i]))
     assert over.winner == expected == 1
+
+
+@pytest.mark.parametrize("in_salvo", [True, False])
+def test_nothing_happens_after_victory(match, in_salvo):
+    """Порог достигнут в залпе или обычным выстрелом: дальше ничего не стреляет."""
+    match.sink(1, *BIG, 20, ZUMWALT, 24, 38, 2, 10)    # 269
+    target = match.boards[1].placement[PT109][0]
+    match.players[0].salvo = [target if in_salvo else 5050] + [5050] * 5
+    match.players[0].shots = [target]
+    match.players[0].torpedoes = [(HUNLEY, 5050, ROW)]
+    match.at(30)
+    match.play()
+    assert len(kinds(match)) == (1 if in_salvo else 7)
+    assert len(match.players[0].seen(GameOver)) == 1
+    assert isinstance(match.players[0].events[-1], GameOver)
 
 
 def test_full_tie_at_threshold(match):

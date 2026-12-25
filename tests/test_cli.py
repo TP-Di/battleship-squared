@@ -208,6 +208,44 @@ def test_contradictions_with_earlier_answers_are_refused(tmp_path, fleet, cfg):
     assert "уже потоплен" in talk.refusals[0]
 
 
+@pytest.fixture
+def paper(tmp_path, fleet, cfg):
+    """Проверка ответов без партии: задаём прежние выстрелы и разбираем новый ответ."""
+    from seabattle.bot import EnemyModel
+    from seabattle.rules import PublicRecord
+
+    class Paper(cli.PaperFleet):
+        def tell(self, center, text, kind="caliber"):
+            zone = shot_zone(kind, parse_cell(center, cfg), cfg)
+            answer, _ = self._parse_answer(text, zone)
+            self._model.shot(zone, answer.hits, answer.sunk, answer.ricochet)
+            self.record.apply(answer)
+            self._covered.update(zone)
+            self._ricochets += answer.ricochet
+            return {s.ship_id: format_cell(s.cells[0], cfg) for s in answer.sunk}
+
+    p = Paper(None, fleet, cfg, EnemyModel(fleet, cfg), None)
+    p.record = PublicRecord(fleet)
+    return p
+
+
+def test_ambiguous_contour_is_asked_for(paper):
+    """«Васа» потоплена, рядом той же формы ранен «Уорриор»: программа не угадывает."""
+    answer = "09-09 09-10 09-11 11-09 11-10 11-11 п9"
+    with pytest.raises(cli.RuleError, match="неоднозначно"):
+        paper.tell("10-10", answer)
+    assert paper.tell("10-10", answer + ":11-10") == {9: "11-09"}
+    assert paper.tell("09-12", "09-12", "normal") == {}
+
+
+@pytest.mark.parametrize("order", ["п17 п6", "п6 п17"])
+def test_double_sinking_does_not_depend_on_order(paper, order):
+    paper.tell("50-50", "р", "normal")
+    for cell in ("50-50", "50-51", "52-50", "52-51"):
+        paper.tell(cell, cell, "normal")
+    assert paper.tell("51-52", f"52-52 50-52 {order}") == {17: "50-50", 6: "52-50"}
+
+
 def test_own_input_is_checked(tmp_path, fleet, cfg):
     path, data = start(tmp_path, fleet, cfg)
     talk = Dialogue("100-00", "47", "47 13", "47-13")
@@ -218,7 +256,9 @@ def test_own_input_is_checked(tmp_path, fleet, cfg):
 def test_broken_saves_are_reported(tmp_path, fleet, cfg):
     path, data = start(tmp_path, fleet, cfg)
     for text in ("", "{}", "[]", json.dumps({**data, "bot_board": "xx"}),
-                 json.dumps({**data, "fleet": "other"})):
+                 json.dumps({**data, "fleet": "other"}), json.dumps({**data, "seed": -1}),
+                 json.dumps({**data, "human_first": None}), json.dumps({**data, "log": [1]}),
+                 json.dumps({**data, "log": [["human", "shot", None]]})):
         path.write_text(text)
         with pytest.raises(cli.SaveError):
             cli.load_save(path, fleet)
@@ -237,6 +277,8 @@ def test_command_line_start_resume_and_new(tmp_path):
     assert first.returncode == 0 and "Новая партия" in first.stdout
     second = run("выход\n")
     assert "Продолжение партии" in second.stdout and "Ход 2 из 500" in second.stdout
+    assert run("", "--new", "--seed", "-1").returncode == 2
+    assert (tmp_path / "p.json").exists()  # прежняя партия на месте
     third = run("", "--new", "--bot-first")  # конец ввода – то же, что «выход»
     assert third.returncode == 0 and (tmp_path / "p.json.bak").exists()
     (tmp_path / "p.json").write_text("мусор", encoding="utf-8")

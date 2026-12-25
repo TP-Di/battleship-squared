@@ -43,7 +43,7 @@ def describe(event, fleet, cfg):
     a = event.answer
     parts = []
     if a.hits:
-        parts.append("поражены " + ", ".join(format_cell(x, cfg) for x in a.hits))
+        parts.append(("поражены " if len(a.hits) > 1 else "поражена ") + ", ".join(format_cell(x, cfg) for x in a.hits))
     for s in a.sunk:
         parts.append(f"потоплен «{fleet.by_id[s.ship_id].name}», контур "
                      + ", ".join(format_cell(x, cfg) for x in s.cells))
@@ -86,7 +86,7 @@ def test_rules_quote_config_numbers(cfg):
         f"номер хода делится на {cfg.recon_every} ",
         f"номер хода делится на {cfg.salvo_every} ",
         f"с {cfg.torpedo_from_turn}-го хода",
-        f"{cfg.mine_count} клеток мин",
+        f"{cfg.mine_count} мин; мина занимает одну клетку",
         f"линия 1×{cfg.torpedo_length} ",
         f"снять до {cfg.repair_cells} попаданий",
         f"один выстрел {cfg.main_caliber_size}×{cfg.main_caliber_size}",

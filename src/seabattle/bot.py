@@ -14,9 +14,6 @@ from .board import COLUMN, ROW, Board, sector_of, zone_extent
 from .fleet import Config, Fleet
 from .rules import Event, ReconAnswered, Repaired, ShotAnswered, TurnStarted
 
-# Среднее число клеток, которое корабль занимает в задетом им секторе
-# (измерено на случайных расстановках, см. tests/test_bot.py).
-CELLS_PER_TOUCH = 6.2
 # После стольких новых пустых клеток общая карта пересчитывается.
 STALE_LIMIT = 20
 # Торпеда уходит при таком ожидаемом числе попаданий либо в поздней стадии.
@@ -68,6 +65,7 @@ class EnemyModel:
         self.cfg = cfg
         self.n = n = cfg.board_size
         self.classes = _ship_classes(fleet)
+        self._armored = np.array([c.armored for c in self.classes])
         self.pad = max(max(max(cell) for cell in s.cells) for s in fleet.ships) + 1
         self.width = w = n + 2 * self.pad
         rows, cols = np.divmod(np.arange(n * n), n)
@@ -76,6 +74,7 @@ class EnemyModel:
         self.water = np.ones(w * w, bool)          # корабля нет точно
         self.water[self._to_pad] = False
         self.armor_only = np.zeros(w * w, bool)    # возможен лишь корабль с целой бронёй
+        self.ricochet = np.zeros(w * w, bool)      # зоны всех выстрелов с рикошетом
         self.stealth_only = np.zeros(w * w, bool)  # сектор с ответом «нет»
         self.known = np.zeros(w * w, bool)         # клетки непотопленных раненых кораблей
         self.hit = np.zeros(w * w, bool)           # из них поражённые
@@ -117,6 +116,7 @@ class EnemyModel:
         missed = cells[~self.known[cells] & ~self.water[cells]]
         missed = missed[~np.isin(missed, fresh)]
         if ricochet:
+            self.ricochet[cells] = True
             self.armor_only[missed] = True
             if len(missed):
                 self.suspects.append(tuple(missed.tolist()))
@@ -245,10 +245,18 @@ class EnemyModel:
         member = np.zeros_like(self.known)
         member[group] = True
         return any(
-            (((member[index] & mask).sum(1) == len(group))
-             & ((self.hit[index] & mask).sum(1) < mask.sum(1))).any()
-            for index, _, mask, _ in self._placements(group[:1])
+            self._explains(member, len(group), index, mask, cls).any()
+            for index, _, mask, cls in self._placements(group[:1])
         )
+
+    def _explains(self, member, size: int, index, mask, cls) -> np.ndarray:
+        """Какие положения накрывают группу и не противоречат объявлениям."""
+        covers = (member[index] & mask).sum(1) == size
+        # Полностью поражённый корабль был бы объявлен потопленным.
+        afloat = (self.hit[index] & mask).sum(1) < mask.sum(1)
+        # Корабль с бронёй получает попадания только после своего рикошета.
+        pierced = ~self._armored[cls] | (self.ricochet[index] & mask).any(1)
+        return covers & afloat & pierced
 
     def _spread(self, parts) -> tuple[np.ndarray, np.ndarray]:
         """Вероятности клеток и классов по взвешенным положениям."""
@@ -273,7 +281,7 @@ class EnemyModel:
             member[group] = True
             parts = []
             for index, weight, mask, cls in self._placements(group[:1]):
-                ok = (member[index] & mask).sum(1) == len(group)
+                ok = self._explains(member, len(group), index, mask, cls)
                 if ok.any():
                     parts.append((index[ok], weight[ok], mask[ok], cls[ok]))
             density, by_class = self._spread(parts)
@@ -319,6 +327,7 @@ class EnemyModel:
         near = self.known | self.near
         integrals: dict = {}
         windows: dict = {}   # занятые клетки в каждом прямоугольнике h×w
+        area = touches = 0.0
         deposits: dict = {}  # вес каждого прямоугольника h×w по его углу
 
         def window(key, h: int, w: int) -> np.ndarray:
@@ -345,6 +354,10 @@ class EnemyModel:
             count = sum(int(np.count_nonzero(v)) for v in valid)
             if not count:
                 continue
+            area += expected * len(cls.orientations[0])
+            height, width, _ = self._forms[ci][0]
+            k = self.cfg.sector_size
+            touches += expected * (1 + (height - 1) / k) * (1 + (width - 1) / k)
             for ok, (_, _, rects) in zip(valid, self._forms[ci]):
                 rows, cols = ok.shape
                 spread = ok * np.float32(expected / count)
@@ -353,6 +366,8 @@ class EnemyModel:
                     if place not in deposits:
                         deposits[place] = np.zeros((n - h + 1, n - w + 1), np.float32)
                     deposits[place][r:r + rows, c:c + cols] += spread
+        # Среднее число клеток, которое ненайденный корабль занимает в задетом секторе.
+        cells_per_touch = area / touches if touches else 1.0
         diff = np.zeros((n + 1, n + 1), np.float32)
         diff_stealth = np.zeros((n + 1, n + 1), np.float32)
         for (stealth, h, w), spread in deposits.items():
@@ -363,7 +378,7 @@ class EnemyModel:
             target[h:, w:] += spread
         base = np.maximum(diff.cumsum(0, dtype=np.float64).cumsum(1)[:n, :n], 0)
         k, m = self.cfg.sector_size, self.cfg.sectors_per_side
-        touching = base.reshape(m, k, m, k).sum((1, 3)) / CELLS_PER_TOUCH
+        touching = base.reshape(m, k, m, k).sum((1, 3)) / cells_per_touch
         self._presence = 1 - np.exp(-touching)
         # Ответ «есть» повышает вероятность: в секторе точно кто-то стоит.
         boost = np.where(self.sector_yes.reshape(m, m) & (touching > 1e-9),
@@ -387,7 +402,8 @@ class EnemyModel:
         """Вероятность нового попадания в каждой клетке поля."""
         self.refresh()
         free = ~(self.water | self.known | self.near)
-        value = np.minimum(self._search * free + self._local, 1.0)
+        local = np.minimum(self._local, 1.0)
+        value = np.minimum(local + (1 - local) * self._search * free, 1.0)
         value[self.known] = 1.0
         value[self.water | self.hit] = 0.0
         return self._inner(value)

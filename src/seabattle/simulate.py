@@ -47,7 +47,7 @@ def play_thresholds(fleet: Fleet, cfg: Config, seed: int, index: int,
     """
     game = _new_game(fleet, replace(cfg, victory_area=max(areas)), seed, index)
     results: dict[int, GameOver] = {}
-    while len(results) < len(areas):
+    while len(results) < len(set(areas)):
         game.play_turn()
         sunk = (game.records[1].sunk_area, game.records[0].sunk_area)
         hits = (game.records[1].hit_count, game.records[0].hit_count)

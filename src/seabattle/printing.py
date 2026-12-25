@@ -277,8 +277,9 @@ def make_cards(path: Path, fleet: Fleet, cfg: Config) -> None:
 
 LOG_ROWS = 25
 LOG_COLUMNS = (          # заголовок, ширина в мм
-    ("Ход", 11), ("Разведка: сектор, ответ", 40), ("Залп: центры и ответы", 50),
-    ("Обычный выстрел", 26), ("Торпеда", 18), ("Потоплено, номер", 25), ("Итог, кл.", 16),
+    ("Ход", 10), ("Разведка: сектор, ответ", 32), ("Залп: центры и ответы", 52),
+    ("Обычный", 19), ("Торпеда", 17), ("Потоплено, №", 21), ("Итог, кл.", 14),
+    ("Примечания", 27),
 )
 
 
@@ -289,7 +290,6 @@ def make_log(path: Path, cfg: Config) -> None:
     total = sum(w for _, w in LOG_COLUMNS) * mm
     x0 = (PAGE_W - total) / 2
     head, top = 7 * mm, PAGE_H - 27 * mm
-    row_h = 9 * mm
     pages = -(-own_turns // LOG_ROWS)
     for page in range(pages):
         first = page * LOG_ROWS + 1
@@ -305,12 +305,14 @@ def make_log(path: Path, cfg: Config) -> None:
                      f"общий залп (каждый {cfg.salvo_every}-й). Победа: {cfg.victory_area} кл. "
                      f"из {cfg.fleet_area}.")
         c.drawString(x0, PAGE_H - 23 * mm,
-                     "Итог – потопленная площадь противника нарастающим счётом.")
-        rows = last - first + 1
-        bottom = top - head - rows * row_h
-        for i in range(rows):
-            turn = first + i
-            y = top - head - (i + 1) * row_h
+                     "Итог – потопленная площадь противника нарастающим счётом. "
+                     "Примечания: мина, ответ брандера, ремонт.")
+        lines = [top - head]
+        for turn in range(first, last + 1):
+            # В строку залпа входят до шести выстрелов, поэтому она выше.
+            row_h = (14.5 if turn % cfg.salvo_every == 0 else 8) * mm
+            y = lines[-1] - row_h
+            lines.append(y)
             shade = (0.84 if turn % cfg.salvo_every == 0
                      else 0.94 if turn % cfg.recon_every == 0 else None)
             if shade:
@@ -320,12 +322,14 @@ def make_log(path: Path, cfg: Config) -> None:
             c.setFont(BOLD if shade else FONT, 9)
             c.drawCentredString(x0 + LOG_COLUMNS[0][1] * mm / 2, y + row_h / 2 - 3, str(turn))
         c.setLineWidth(0.4)
-        for i in range(rows + 1):
-            c.line(x0, bottom + i * row_h, x0 + total, bottom + i * row_h)
-        c.line(x0, top, x0 + total, top)
+        for y in (top, *lines):
+            c.line(x0, y, x0 + total, y)
+        bottom = lines[-1]
         x = x0
         for title, width in LOG_COLUMNS:
             c.line(x, bottom, x, top)
+            if pdfmetrics.stringWidth(title, BOLD, 7) > (width - 1) * mm:
+                raise ValueError(f"заголовок «{title}» шире своей графы")
             c.setFont(BOLD, 7)
             c.drawCentredString(x + width * mm / 2, top - head / 2 - 2.5, title)
             x += width * mm

@@ -13,8 +13,10 @@ import argparse
 import base64
 import copy
 import hashlib
+import itertools
 import json
 import os
+import re
 import secrets
 import sys
 import zlib
@@ -49,6 +51,7 @@ HELP = """
   мимо            попаданий нет
   47-13 47-14     поражённые клетки (только новые)
   п10             потоплен корабль № 10; контур программа выведет сама
+  п10:47-13       то же с указанием любой клетки контура, если программа попросит
   р               рикошет: сработала броня
   м               мина: выстрел накрыл мину, пока жив «Амур»
   +47-13          ремонт «Вестала»: снять попадание (до трёх клеток, раз за партию)
@@ -412,7 +415,7 @@ class PaperFleet:
     def _parse_answer(self, text: str, zone: Sequence[int]
                       ) -> tuple[Answer, tuple[int, ...] | None]:
         hits: list[int] = []
-        sunk_ids: list[int] = []
+        sunk_ids: dict[int, int | None] = {}  # номер → клетка контура, если указана
         repair: list[int] = []
         ricochet = mine = miss = False
         words = text.replace(",", " ").split()
@@ -427,24 +430,44 @@ class PaperFleet:
                 mine = True
             elif word[0] == "+":
                 repair.append(parse_cell(word[1:], self._cfg))
-            elif word[0] == "п" and word[1:].isdecimal():
-                sunk_ids.append(int(word[1:]))
+            elif m := re.fullmatch(r"п([0-9]+)(?::(.+))?", word):
+                if int(m[1]) in sunk_ids:
+                    raise RuleError("корабль указан дважды")
+                sunk_ids[int(m[1])] = parse_cell(m[2], self._cfg) if m[2] else None
             else:
                 hits.append(parse_cell(word, self._cfg))
         if miss and hits:
             raise RuleError("«мимо» и поражённые клетки вместе не пишут")
-        if len(set(hits)) != len(hits) or len(set(sunk_ids)) != len(sunk_ids):
-            raise RuleError("клетка или корабль указаны дважды")
+        if len(set(hits)) != len(hits):
+            raise RuleError("клетка указана дважды")
         self._check_hits(hits, zone)
         self._check_ricochet(ricochet, hits, zone)
         self._check_mine(mine, hits, zone)
-        sunk = self._contours(hits, sunk_ids)
-        answer = Answer(tuple(sorted(hits)), sunk, ricochet, mine)
-        model = copy.deepcopy(self._model)
-        model.shot(zone, answer.hits, answer.sunk, ricochet)
-        self._check_groups(model, "попадания не складываются ни в один живой корабль; возможно, "
-                                  "корабль потоплен (п и номер) или ошибка в клетках")
+        answer, model = self._choose_contours(hits, sunk_ids, zone, ricochet, mine)
         return answer, self._check_repair(repair, answer, model)
+
+    def _choose_contours(self, hits: list[int], sunk_ids: dict[int, int | None],
+                         zone: Sequence[int], ricochet: bool, mine: bool
+                         ) -> tuple[Answer, EnemyModel]:
+        """Единственный контур, при котором остальные попадания объяснимы."""
+        found: dict[frozenset, tuple[Answer, EnemyModel]] = {}
+        for sunk in self._contours(hits, sunk_ids):
+            cells = frozenset(x for ship in sunk for x in ship.cells)
+            if cells in found:
+                continue  # корабли одной формы потоплены вместе: порядок безразличен
+            answer = Answer(tuple(sorted(hits)), sunk, ricochet, mine)
+            model = copy.deepcopy(self._model)
+            model.shot(zone, answer.hits, answer.sunk, ricochet)
+            if all(model.explainable(group) for group in model.components()):
+                found[cells] = answer, model
+        if not found:
+            raise RuleError("попадания не складываются ни в один живой корабль. Проверьте клетки "
+                            "и не потоплен ли корабль (п и номер); если ошибка была в прежнем "
+                            "ответе, наберите «отмена»")
+        if len(found) > 1:
+            raise RuleError("контур потопленного определяется неоднозначно; добавьте к номеру "
+                            "любую его клетку, например п9:47-13")
+        return next(iter(found.values()))
 
     def _check_hits(self, hits: list[int], zone: Sequence[int]) -> None:
         model = self._model
@@ -455,7 +478,8 @@ class PaperFleet:
             if cell in self.record.hits:
                 raise RuleError(f"{self._name(cell)} уже поражена; указывают только новые попадания")
             if model.water[index]:
-                raise RuleError(f"{self._name(cell)} по прежним ответам пуста")
+                raise RuleError(f"{self._name(cell)} по прежним ответам пуста; "
+                                "если ошибка была раньше, наберите «отмена»")
         for cell in zone:
             index = model._p([cell])[0]
             if model.known[index] and not model.hit[index] and cell not in hits:
@@ -481,10 +505,9 @@ class PaperFleet:
         if not set(zone) - set(hits) - self._covered:
             raise RuleError("все клетки зоны уже накрывались, мины там быть не может")
 
-    def _contours(self, hits: list[int], sunk_ids: list[int]) -> tuple[SunkShip, ...]:
-        """Контур потопленного корабля – связная группа попаданий нужной формы."""
-        if not sunk_ids:
-            return ()
+    def _contours(self, hits: list[int], sunk_ids: dict[int, int | None]
+                  ) -> list[tuple[SunkShip, ...]]:
+        """Все способы сопоставить потопленные корабли связным группам попаданий."""
         rest = self.record.wounded_cells | set(hits)
         groups = []
         for start in hits:
@@ -499,27 +522,33 @@ class PaperFleet:
                         group.append(cell)
                         stack.append(cell)
             groups.append(tuple(sorted(group)))
-        result = []
-        for sid in sunk_ids:
+        options = []
+        for sid, cell in sunk_ids.items():
             ship = self._fleet.by_id.get(sid)
             if ship is None:
                 raise RuleError(f"корабля № {sid} нет")
             if sid in self.record.sunk:
                 raise RuleError(f"«{ship.name}» уже потоплен")
-            for group in groups:
-                form = normalize(divmod(x, self._cfg.board_size) for x in group)
-                if form in ship.orientations and self._allowed(ship, group):
-                    groups.remove(group)
-                    result.append(SunkShip(sid, group))
-                    break
-            else:
+            fitting = [
+                SunkShip(sid, group) for group in groups
+                if (cell is None or cell in group)
+                and normalize(divmod(x, self._cfg.board_size) for x in group) in ship.orientations
+                and self._allowed(ship, group)
+            ]
+            if not fitting:
                 raise RuleError(f"«{ship.name}»: поражённые клетки не образуют его полный контур")
-        return tuple(result)
+            options.append(fitting)
+        result = [choice for choice in itertools.product(*options)
+                  if len({s.cells for s in choice}) == len(choice)]
+        if not result:
+            raise RuleError("для указанных потопленных кораблей не хватает поражённых клеток")
+        return result
 
     def _allowed(self, ship, group: tuple[int, ...]) -> bool:
         index = self._model._p(group)
         return ((ship.skill == "stealth" or not self._model.stealth_only[index].any())
-                and (ship.skill == "armor" or not self._model.armor_only[index].any()))
+                and (ship.skill == "armor" or not self._model.armor_only[index].any())
+                and (ship.skill != "armor" or self._model.ricochet[index].any()))
 
     def _check_repair(self, cells: list[int], answer: Answer,
                       model: EnemyModel) -> tuple[int, ...] | None:
@@ -574,7 +603,12 @@ def load_save(path: Path, fleet: Fleet) -> dict:
             raise SaveError("сохранение сделано другой версией игры или другим флотом")
         cfg = Config(**data["config"])
         _unpack_board(data["bot_board"], fleet, cfg)
-        if not isinstance(data["log"], list) or not isinstance(data["seed"], int):
+        valid = (
+            isinstance(data["log"], list) and isinstance(data["human_first"], bool)
+            and type(data["seed"]) is int and data["seed"] >= 0
+            and all(isinstance(e, list) and len(e) == 3 and e[0] in ("bot", "human")
+                    and (e[0] == "bot" or isinstance(e[2], str)) for e in data["log"]))
+        if not valid:
             raise SaveError("файл сохранения повреждён")
         return data
     except SaveError:
@@ -635,7 +669,7 @@ def play(path: Path, data: dict, read: Callable[[str], str] = input,
             try:
                 while game.result is None:
                     game.play_turn()
-            except RuleError as error:
+            except (RuleError, TypeError) as error:
                 # Живой ввод проверен раньше, значит, испорчен сам журнал.
                 raise SaveError(f"журнал партии нарушает правила: {error}") from error
         except Undo:
@@ -656,7 +690,7 @@ def play(path: Path, data: dict, read: Callable[[str], str] = input,
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stdin):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="python -m seabattle.cli",
                                      description="Морской бой 100×100")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -667,6 +701,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--bot-first", action="store_true", help="первым ходит бот")
     p.add_argument("--seed", type=int, default=None, help="число для повторяемой расстановки")
     args = parser.parse_args(argv)
+    if args.seed is not None and args.seed < 0:
+        parser.error("seed не может быть отрицательным")
     try:
         fleet = load_fleet()
         if args.save.exists() and not args.new:
@@ -676,8 +712,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.save.exists():
                 os.replace(args.save, args.save.with_name(args.save.name + ".bak"))
             seed = args.seed if args.seed is not None else secrets.randbits(63)
-            if seed < 0:
-                parser.error("seed не может быть отрицательным")
             data = new_save(fleet, load_config(), seed, not args.bot_first)
             print("Новая партия. Расставьте на своём поле 40 кораблей и отметьте мины.")
             print("Справка: помощь. Прервать: выход. Партия сохраняется сама.")

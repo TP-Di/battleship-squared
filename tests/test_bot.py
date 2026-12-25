@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from seabattle.board import SunkShip, random_board, sector_of, shot_zone
-from seabattle.bot import CELLS_PER_TOUCH, Bot, EnemyModel, zone_sums
+from seabattle.board import SunkShip, random_board, shot_zone
+from seabattle.bot import Bot, EnemyModel, zone_sums
 from seabattle.rules import Game, ReconAnswered, ShotAnswered
 from seabattle.simulate import play_game, simulate, simulate_thresholds, summarize
 
@@ -110,12 +110,12 @@ def test_probability_map_is_calibrated(model):
     assert model.probabilities().sum() == pytest.approx(360, rel=1e-3)
 
 
-def test_cells_per_touch_constant(fleet, cfg):
-    rng = np.random.default_rng(0)
-    touches = sum(
-        len({sector_of(x, cfg) for x in cells})
-        for _ in range(100) for cells in random_board(fleet, cfg, rng).placement.values())
-    assert 100 * 360 / touches == pytest.approx(CELLS_PER_TOUCH, abs=0.2)
+def test_impossible_hypotheses_get_no_weight(model):
+    """Три попадания без потопления и рикошета: корабль длиннее трёх и без брони."""
+    model.shot((5049, 5050, 5051, 5052), (5050, 5051, 5052), (), False)
+    model.shot(tuple(range(4949, 4954)), (), (), False)
+    model.shot(tuple(range(5149, 5154)), (), (), False)
+    assert model.probabilities()[50, 53] == pytest.approx(1)
 
 
 def test_zone_sums_match_shot_zones(cfg):
@@ -136,7 +136,7 @@ def test_same_seed_same_result(fleet, cfg):
 
 def test_threshold_sweep_equals_separate_runs(fleet, cfg):
     import dataclasses
-    sweep = simulate_thresholds(3, 7, (240, 270), processes=2)
+    sweep = simulate_thresholds(3, 7, (240, 270, 270), processes=2)
     for area, results in sweep.items():
         c = dataclasses.replace(cfg, victory_area=area)
         assert [(r.plies, r.reason) for r in results] == \
