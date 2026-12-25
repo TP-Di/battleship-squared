@@ -1,0 +1,17 @@
+{
+  "board_size": 100,
+  "sector_size": 10,
+  "ship_count": 40,
+  "fleet_area": 360,
+  "mine_count": 5,
+  "recon_every": 5,
+  "salvo_every": 10,
+  "torpedo_from_turn": 21,
+  "torpedo_length": 21,
+  "caliber_size": 3,
+  "main_caliber_size": 5,
+  "last_word_size": 5,
+  "repair_cells": 3,
+  "victory_area": 270,
+  "max_plies": 500
+}
