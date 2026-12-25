@@ -1,0 +1,381 @@
+"""Правила раздела 2 плана: порядок хода, каждый навык, победа и особые случаи."""
+import dataclasses
+
+import pytest
+
+from seabattle.board import COLUMN, ROW, Answer, Board, RuleError, sector_of
+from seabattle.rules import (
+    GameOver, ReconAnswered, Repaired, ShotAnswered, ShotFired, TurnStarted,
+)
+from tests.conftest import Match, parked_placement
+
+BRANDER, KOBUKSON, MONITOR, AMUR, VESTAL = 8, 5, 17, 31, 32
+YAMATO, BISMARCK, FORD, ENTERPRISE, KUZNETSOV, ZUMWALT = 25, 26, 34, 29, 35, 40
+HUNLEY, U47, AKULA, TRIREME, PT109 = 19, 30, 36, 1, 33
+
+
+def center_of(match, side, ship_id):
+    c = match.boards[side].placement[ship_id]
+    return c[len(c) // 2]
+
+
+def kinds(match, side=0):
+    return [e.shot.kind for e in match.players[0].seen(ShotAnswered, side)]
+
+
+def last_answer(match) -> Answer:
+    return match.players[0].seen(ShotAnswered)[-1].answer
+
+
+# --- порядок хода ----------------------------------------------------------
+
+def test_turn_order_and_schedule(match):
+    match.play(40)
+    schedule = {}
+    for e in match.players[0].events:
+        if isinstance(e, TurnStarted) and e.side == 0:
+            current = schedule.setdefault(e.own_turn, [])
+        elif isinstance(e, TurnStarted):
+            current = []
+        elif isinstance(e, ReconAnswered):
+            current.append("recon")
+        elif isinstance(e, ShotAnswered):
+            current.append(e.shot.kind)
+    salvo = ["main_caliber"] + ["caliber"] * 5
+    for turn, actions in schedule.items():
+        expected = (["recon"] * 4 if turn % 5 == 0 else []) + (salvo if turn % 10 == 0 else [])
+        assert actions == expected + ["normal"], turn
+
+
+def test_hit_gives_no_extra_turn(match):
+    match.players[0].shots = [match.boards[1].placement[FORD][0]]
+    match.play(2)
+    assert [e.side for e in match.players[0].seen(TurnStarted)] == [0, 1]
+
+
+def test_shots_resolve_one_by_one(match):
+    match.at(10)
+    match.play()
+    log = [type(e) for e in match.players[0].events if isinstance(e, (ShotFired, ShotAnswered))]
+    assert log == [ShotFired, ShotAnswered] * 7
+
+
+def test_both_players_get_same_events(match):
+    match.play(60)
+    assert match.players[0].events == match.players[1].events
+
+
+# --- разведка, авиация, скрытность -----------------------------------------
+
+def test_aviation_adds_sector_per_living_carrier(match):
+    match.sink(0, ENTERPRISE, FORD)
+    match.at(5)
+    match.play()
+    assert len(match.players[0].seen(ReconAnswered, 0)) == 2
+
+
+def test_recon_answers(fleet, cfg, make_board):
+    board = make_board()
+    assert board.answer_recon(0) is True
+    assert board.answer_recon(99) is False
+    for sid in fleet.by_id:
+        for sector in {sector_of(x, cfg) for x in board.placement[sid]}:
+            if sid != ZUMWALT:
+                assert board.answer_recon(sector)
+
+
+def test_stealth_and_sunk_ships_are_not_reported(fleet, cfg):
+    placement = parked_placement(fleet, cfg)
+    placement[ZUMWALT] = tuple(9000 + 100 * r + c for r, c in fleet.by_id[ZUMWALT].cells)
+    placement[PT109] = (9595,)
+    board = Board(fleet, cfg, placement, range(9900, 9905))
+    assert board.answer_recon(90) is False
+    assert board.answer_recon(99) is True
+    board.answer_shot((9595,))
+    assert board.answer_recon(99) is False
+
+
+# --- залп ------------------------------------------------------------------
+
+def test_salvo_sizes_and_living_ships(match):
+    match.sink(0, BISMARCK)
+    match.at(10)
+    match.play()
+    shots = [e.shot for e in match.players[0].seen(ShotAnswered, 0)]
+    assert [len(s.zone) for s in shots if s.kind == "main_caliber"] == [9]  # угол поля
+    assert [s.ship_id for s in shots[:-1]] == [YAMATO, 10, 24, 27, 37]
+    match.players[0].salvo = [5050] * 5
+    match.at(20)
+    match.play()
+    shots = [e.shot for e in match.players[0].seen(ShotAnswered, 0)][-6:]
+    assert [len(s.zone) for s in shots] == [25, 9, 9, 9, 9, 1]
+
+
+def test_ship_sunk_during_salvo_does_not_fire(match):
+    """Ответ брандера топит «Викторию» до её выстрела в том же залпе."""
+    victory = match.boards[0].placement[10]
+    match.players[0].salvo = [center_of(match, 1, BRANDER)]
+    match.players[1].last_words = [victory[2]]
+    match.at(10)
+    match.play()
+    fired = [e.shot.ship_id for e in match.players[0].seen(ShotAnswered, 0)]
+    assert 10 not in fired and YAMATO in fired
+    assert 10 in match.game.records[0].sunk
+
+
+# --- броня -----------------------------------------------------------------
+
+def test_armor_ignores_first_shot_only(match):
+    cell = match.boards[1].placement[KOBUKSON][0]
+    match.players[0].shots = [cell, cell]
+    match.play()
+    assert last_answer(match) == Answer(ricochet=True)
+    match.play(2)
+    assert last_answer(match) == Answer(hits=(cell,))
+
+
+def test_ricochet_from_salvo_hides_cells_but_reports_other_hits(match):
+    """5×5 накрывает «Кобуксон» и соседей: у брони урона нет, остальное объявлено."""
+    board = match.boards[1]
+    center = board.placement[KOBUKSON][0]
+    match.players[0].salvo = [center]
+    match.at(10)
+    match.play()
+    answer = match.players[0].seen(ShotAnswered, 0)[0].answer
+    assert answer.ricochet
+    assert answer.hits and set(answer.hits).isdisjoint(board.placement[KOBUKSON])
+    assert not board.hits.intersection(board.placement[KOBUKSON])
+    assert board.answer_shot(board.placement[KOBUKSON]).sunk[0].ship_id == KOBUKSON
+
+
+def test_repeated_shot_reports_only_new_hits(match):
+    cells = match.boards[1].placement[FORD]
+    match.damage(1, cells[:3])
+    assert match.damage(1, cells[:5]).hits == cells[3:5]
+
+
+# --- торпеды ---------------------------------------------------------------
+
+def test_torpedo_from_turn_21_one_per_turn_once_per_ship(match):
+    p = match.players[0]
+    p.torpedoes = [(HUNLEY, 5050, ROW), (U47, 5050, COLUMN), (AKULA, 5050, ROW), (HUNLEY, 1, ROW)]
+    match.at(20)
+    match.play(2)
+    assert "torpedo" not in kinds(match)
+    match.play(10)
+    shots = [e.shot for e in p.seen(ShotAnswered, 0) if e.shot.kind == "torpedo"]
+    assert [s.ship_id for s in shots] == [HUNLEY, U47, AKULA]
+    assert shots[0].zone == tuple(range(5040, 5061))
+    assert shots[1].zone == tuple(range(4050, 6051, 100))
+    assert len(p.torpedoes) == 1  # после трёх торпед предложений больше нет
+
+
+def test_used_or_sunk_torpedo_ship_cannot_fire(match):
+    match.sink(0, HUNLEY)
+    match.players[0].torpedoes = [(HUNLEY, 5050, ROW)]
+    match.at(21)
+    with pytest.raises(RuleError):
+        match.play()
+
+
+# --- мины ------------------------------------------------------------------
+
+def test_mine_costs_next_normal_shot_only(match):
+    match.players[0].shots = [9900]
+    match.play()
+    assert last_answer(match) == Answer(mine=True)
+    match.play(6)
+    lost = [e.shot_lost for e in match.players[0].seen(TurnStarted, 0)]
+    assert lost == [False, True, False, False]
+    assert kinds(match) == ["normal"] * 3
+
+
+def test_mine_during_salvo_keeps_current_normal_shot(match):
+    match.players[0].salvo = [9901]
+    match.at(10)
+    match.play()
+    assert kinds(match)[-1] == "normal"
+    match.play(2)
+    assert match.players[0].seen(TurnStarted, 0)[-1].shot_lost
+
+
+def test_salvo_goes_on_when_normal_shot_is_lost(match):
+    match.players[0].shots = [9900]
+    match.at(9)
+    match.play(3)
+    assert kinds(match) == ["normal", "main_caliber"] + ["caliber"] * 5
+
+
+def test_each_mine_works_once_and_dies_with_amur(match):
+    board = match.boards[1]
+    assert board.answer_shot((9900, 9901)).mine
+    assert not board.answer_shot((9900, 9901)).mine
+    match.sink(1, AMUR)
+    assert not board.answer_shot((9902,)).mine
+
+
+def test_mine_hits_last_word_shooter_too(match):
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    match.players[1].last_words = [9900]
+    match.play(2)
+    assert match.players[0].seen(TurnStarted, 1)[0].shot_lost
+
+
+# --- ремонт ----------------------------------------------------------------
+
+def test_repair_before_death(match):
+    """У «Триеры» осталась клетка; ремонт заставляет поражать и починенную."""
+    a, b = match.boards[1].placement[TRIREME]
+    match.players[0].shots = [a, b, a]
+    match.players[1].repairs = [(a,), (b,)]
+    match.play()
+    assert match.players[0].seen(Repaired) == [Repaired(1, (a,))]
+    match.play(2)
+    assert Answer(hits=(b,)) in [e.answer for e in match.players[0].seen(ShotAnswered, 0)]
+    assert TRIREME not in match.game.records[1].sunk
+    assert len(match.players[1].repairs) == 1  # второй ремонт не предлагают
+    match.play(2)
+    assert TRIREME in match.game.records[1].sunk
+
+
+def test_repair_limits(match):
+    ford, yamato = (match.boards[1].placement[x] for x in (FORD, YAMATO))
+    match.damage(1, ford[:5])
+    match.damage(1, yamato[:2])
+    for bad in (ford[:4], (ford[0], yamato[0]), (ford[9],), (ford[0], ford[0])):
+        match.players[1].repairs = [bad]
+        match.players[0].shots = [5050]
+        with pytest.raises(RuleError):
+            match.play()
+        match.game.ply = 0
+    match.players[1].repairs = [ford[:3]]
+    match.play()
+    assert match.game.records[1].hits == match.boards[1].hits == {*ford[3:5], *yamato[:2]}
+
+
+def test_no_repair_after_vestal_or_ship_is_sunk(match):
+    ford = match.boards[1].placement[FORD]
+    match.damage(1, ford[:3])
+    vestal = match.boards[1].placement[VESTAL]
+    match.damage(1, vestal[:-1])
+    match.players[0].shots = [vestal[-1]]
+    match.players[1].repairs = [ford[:3]]
+    match.play()
+    assert VESTAL in match.game.records[1].sunk
+    assert not match.players[0].seen(Repaired)
+
+
+# --- последнее слово -------------------------------------------------------
+
+def test_brander_answers_with_5x5(match):
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    match.players[1].last_words = [center_of(match, 0, FORD)]
+    match.play()
+    first, second = match.players[0].seen(ShotAnswered)
+    assert (first.side, second.side, second.shot.kind) == (0, 1, "last_word")
+    assert len(second.shot.zone) == 25 and second.answer.hits
+    assert match.game.ply == 1
+
+
+def test_branders_can_answer_each_other(match):
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    match.players[1].last_words = [match.boards[0].placement[BRANDER][0]]
+    match.players[0].last_words = [5050]
+    match.play()
+    assert [e.side for e in match.players[0].seen(ShotAnswered)] == [0, 1, 0]
+
+
+# --- победа ----------------------------------------------------------------
+
+BIG = (FORD, KUZNETSOV, YAMATO, BISMARCK, ENTERPRISE, 37, 27, AKULA, 39)  # 215 клеток
+
+
+def test_victory_needs_270_cells(match):
+    match.sink(1, *BIG, 20, ZUMWALT, 24, 38)           # 256
+    match.sink(1, 2)                                   # 264
+    match.sink(1, 10)                                  # 269
+    match.play()
+    assert match.game.result is None
+    match.at(2)
+    match.players[0].shots = [match.boards[1].placement[PT109][0]]
+    match.play()
+    assert match.game.result == GameOver(0, "area", 3, (270, 0), (270, 0))
+    with pytest.raises(RuleError):
+        match.play()
+
+
+def test_brander_sunk_in_deciding_turn_still_answers(match):
+    """Гибель брандера даёт порог, но сначала выполняется его ответ."""
+    match.sink(1, *BIG, 20, ZUMWALT, 24, 38, 2, 10)    # 269
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    match.players[1].last_words = [center_of(match, 0, FORD)]
+    match.play()
+    over = match.game.result
+    assert (over.winner, over.sunk_area[0]) == (0, 270)
+    assert over.hit_count[1] > 0
+
+
+def test_both_reach_threshold_at_once(match):
+    """Ответ брандера топит больше: побеждает его владелец, хотя ход чужой."""
+    match.sink(1, *BIG, 20, ZUMWALT, 24, 38, 2, 10)    # 269, брандер даст 270
+    match.sink(0, *BIG, 20, ZUMWALT, 24, 38, 2)        # 264
+    match.damage(0, match.boards[0].placement[21][:-1])
+    match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
+    # «Уорриор» (6 клеток) добит: 264 + 6 = 270, а зона 5×5 задевает и соседей.
+    match.players[1].last_words = [match.boards[0].placement[21][-1]]
+    match.play()
+    over = match.game.result
+    assert over.reason == "area" and min(over.sunk_area) >= 270
+    expected = max((0, 1), key=lambda i: (over.sunk_area[i], over.hit_count[i]))
+    assert over.winner == expected == 1
+
+
+def test_full_tie_at_threshold(match):
+    ships = (*BIG, 20, ZUMWALT, 24, 38, 2, 10)
+    match.sink(1, *ships)
+    match.sink(0, *ships)
+    match.sink(0, PT109)
+    match.players[0].shots = [match.boards[1].placement[PT109][0]]
+    match.play()
+    assert match.game.result == GameOver(None, "area", 1, (270, 270), (270, 270))
+
+
+def test_draw_after_500_turns(match):
+    match.at(250)
+    match.play()
+    assert match.game.result is None
+    match.play()
+    assert match.game.result == GameOver(None, "limit", 500, (0, 0), (0, 0))
+
+
+@pytest.mark.parametrize("sunk,hits,winner", [
+    ((TRIREME,), (), 0), ((), (0, 1), 0), ((PT109,), (0, 1, 2, 3), 0),
+])
+def test_limit_compares_area_then_hits(match, sunk, hits, winner):
+    match.sink(1, *sunk)
+    match.damage(1, [match.boards[1].placement[FORD][i] for i in hits])
+    if len(hits) == 4:  # у второго больше попаданий, но меньше потопленной площади
+        match.damage(0, match.boards[0].placement[FORD][:20])
+    match.at(250, side=1)
+    match.play()
+    assert match.game.result.reason == "limit"
+    assert match.game.result.winner == winner
+
+
+def test_victory_on_last_turn_counts_as_area(match):
+    match.sink(0, *BIG, 20, ZUMWALT, 24, 38, 2, 10)
+    match.at(250, side=1)
+    match.players[1].shots = [match.boards[0].placement[PT109][0]]
+    match.players[1].salvo = [5050] * 6
+    match.play()
+    assert (match.game.result.reason, match.game.result.winner) == ("area", 1)
+
+
+def test_numbers_come_from_config(fleet, cfg, make_board):
+    small = dataclasses.replace(cfg, recon_every=2, salvo_every=3, torpedo_from_turn=1, max_plies=6)
+    m = Match(fleet, small, (make_board(), make_board()))
+    m.players[0].torpedoes = [(HUNLEY, 5050, ROW)]
+    result = m.game.run()
+    assert (result.reason, result.plies) == ("limit", 6)
+    assert kinds(m)[:2] == ["normal", "torpedo"]
+    assert {e.own_turn for e in m.players[0].seen(TurnStarted, 0)} == {1, 2, 3}
