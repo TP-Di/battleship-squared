@@ -301,9 +301,9 @@ def make_log(path: Path, cfg: Config) -> None:
                           f"Свои ходы {first}–{last}. Лист {page + 1} из {pages}")
         c.setFont(FONT, 8)
         c.drawString(x0, PAGE_H - 18.5 * mm,
-                     f"Светлый фон – разведка (каждый {cfg.recon_every}-й ход), тёмный – разведка и "
-                     f"общий залп (каждый {cfg.salvo_every}-й). Победа: {cfg.victory_area} кл. "
-                     f"из {cfg.fleet_area}.")
+                     f"Общий залп – каждый {cfg.salvo_every}-й ход, разведка – каждый "
+                     f"{cfg.recon_every}-й; ЯУ – ядерный удар, каждый {cfg.nuke_every}-й. "
+                     f"Победа: {cfg.victory_area} кл. из {cfg.fleet_area}.")
         c.drawString(x0, PAGE_H - 23 * mm,
                      "Итог – потопленная площадь противника нарастающим счётом. "
                      "Примечания: мина, ответ брандера, ремонт.")
@@ -313,14 +313,18 @@ def make_log(path: Path, cfg: Config) -> None:
             row_h = (14.5 if turn % cfg.salvo_every == 0 else 8) * mm
             y = lines[-1] - row_h
             lines.append(y)
-            shade = (0.84 if turn % cfg.salvo_every == 0
-                     else 0.94 if turn % cfg.recon_every == 0 else None)
+            events = (turn % cfg.salvo_every == 0) + (turn % cfg.recon_every == 0)
+            shade = (None, 0.94, 0.84)[events]
             if shade:
                 c.setFillGray(shade)
                 c.rect(x0, y, total, row_h, fill=1, stroke=0)
                 c.setFillGray(0)
             c.setFont(BOLD if shade else FONT, 9)
-            c.drawCentredString(x0 + LOG_COLUMNS[0][1] * mm / 2, y + row_h / 2 - 3, str(turn))
+            middle = x0 + LOG_COLUMNS[0][1] * mm / 2
+            nuke = turn % cfg.nuke_every == 0
+            c.drawCentredString(middle, y + row_h / 2 - 3 + (6 if nuke else 0), str(turn))
+            if nuke:
+                c.drawCentredString(middle, y + row_h / 2 - 9, "ЯУ")
         c.setLineWidth(0.4)
         for y in (top, *lines):
             c.line(x0, y, x0 + total, y)

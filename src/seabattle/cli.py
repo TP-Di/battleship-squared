@@ -28,7 +28,7 @@ import numpy as np
 
 from .board import (
     COLUMN, ROW, Answer, Board, RuleError, SunkShip, check_repair_count, format_cell,
-    format_sector, neighbours, parse_cell, parse_sector, random_board,
+    format_sector, neighbours, parse_cell, parse_sector, random_board, sector_of,
 )
 from .bot import Bot, EnemyModel
 from .fleet import Config, Fleet, load_config, load_fleet, normalize
@@ -41,7 +41,7 @@ SAVE_FORMAT = 1
 DEFAULT_SAVE = "seabattle_save.json"
 KIND_NAMES = {
     "normal": "обычный выстрел", "caliber": "залп", "main_caliber": "залп главным калибром",
-    "torpedo": "торпеда", "last_word": "последнее слово брандера",
+    "nuke": "ядерный удар", "torpedo": "торпеда", "last_word": "последнее слово брандера",
 }
 AXES = {"стр": ROW, "строка": ROW, "стл": COLUMN, "столбец": COLUMN}
 AXIS_NAMES = {ROW: "по строке", COLUMN: "по столбцу"}
@@ -50,6 +50,7 @@ HELP = """
 Ответ на выстрел бота – слова через пробел:
   мимо            попаданий нет
   47-13 47-14     поражённые клетки (только новые)
+  47-13..49-16    все клетки прямоугольника между двумя углами
   п10             потоплен корабль № 10; контур программа выведет сама
   п10:47-13       то же с указанием любой клетки контура, если программа попросит
   р               рикошет: сработала броня
@@ -208,6 +209,9 @@ class LoggedBot:
     def choose_sector(self):
         return self._session.bot("sector", self._bot.choose_sector)
 
+    def choose_nuke(self):
+        return self._session.bot("nuke", self._bot.choose_nuke)
+
     def choose_salvo(self, ship_ids):
         return tuple(self._session.bot("salvo", lambda: self._bot.choose_salvo(ship_ids)))
 
@@ -286,6 +290,10 @@ class HumanPlayer:
     def choose_sector(self) -> int:
         return self._session.human(
             "sector", "Разведка, сектор (например 4-1):", lambda t: parse_sector(t, self._cfg))
+
+    def choose_nuke(self) -> int:
+        return self._session.human(
+            "nuke", "Ядерный удар, сектор (например 4-1):", lambda t: parse_sector(t, self._cfg))
 
     def choose_shot(self) -> int:
         return self._session.human("shot", "Обычный выстрел, клетка:", self._cell)
@@ -403,6 +411,10 @@ class PaperFleet:
         return answer
 
     def _announce(self, shot: Shot) -> str:
+        if shot.kind == "nuke":
+            sector = format_sector(sector_of(shot.center, self._cfg), self._cfg)
+            return (f"{KIND_NAMES[shot.kind]}, сектор {sector}, зона от {self._name(shot.zone[0])} "
+                    f"до {self._name(shot.zone[-1])}")
         text = f"{KIND_NAMES[shot.kind]} {self._name(shot.center)}"
         if shot.axis:
             text += f" {AXIS_NAMES[shot.axis]}"
@@ -434,6 +446,8 @@ class PaperFleet:
                 if int(m[1]) in sunk_ids:
                     raise RuleError("корабль указан дважды")
                 sunk_ids[int(m[1])] = parse_cell(m[2], self._cfg) if m[2] else None
+            elif ".." in word:
+                hits += self._rectangle(word)
             else:
                 hits.append(parse_cell(word, self._cfg))
         if miss and hits:
@@ -445,6 +459,13 @@ class PaperFleet:
         self._check_mine(mine, hits, zone)
         answer, model = self._choose_contours(hits, sunk_ids, zone, ricochet, mine)
         return answer, self._check_repair(repair, answer, model)
+
+    def _rectangle(self, word: str) -> list[int]:
+        first, last = (parse_cell(x, self._cfg) for x in word.split("..", 1))
+        (r1, c1), (r2, c2) = (divmod(x, self._cfg.board_size) for x in (first, last))
+        if r1 > r2 or c1 > c2:
+            raise RuleError("в записи с «..» сначала левый верхний угол, затем правый нижний")
+        return [r * self._cfg.board_size + c for r in range(r1, r2 + 1) for c in range(c1, c2 + 1)]
 
     def _choose_contours(self, hits: list[int], sunk_ids: dict[int, int | None],
                          zone: Sequence[int], ricochet: bool, mine: bool

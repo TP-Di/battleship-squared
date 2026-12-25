@@ -136,7 +136,7 @@ def test_same_seed_same_result(fleet, cfg):
 
 def test_threshold_sweep_equals_separate_runs(fleet, cfg):
     import dataclasses
-    sweep = simulate_thresholds(3, 7, (240, 270, 270), processes=2)
+    sweep = simulate_thresholds(3, 7, (240, 310, 310), processes=2)
     for area, results in sweep.items():
         c = dataclasses.replace(cfg, victory_area=area)
         assert [(r.plies, r.reason) for r in results] == \
@@ -148,7 +148,7 @@ def test_recon_schedule_in_real_game(fleet, cfg):
     boards = random_board(fleet, cfg, rng), random_board(fleet, cfg, rng)
     players = [Recorder(Bot(fleet, cfg, s, boards[s], np.random.default_rng(s))) for s in (0, 1)]
     game = Game(fleet, cfg, players, boards)
-    for _ in range(9):
+    for _ in range(2 * cfg.recon_every - 1):
         game.play_turn()
     recon = [a[0] for n, a, _ in players[0].log if n == "observe" and isinstance(a[0], ReconAnswered)]
     assert len(recon) == 4 and {e.side for e in recon} == {0}

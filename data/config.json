@@ -4,8 +4,9 @@
   "ship_count": 40,
   "fleet_area": 360,
   "mine_count": 5,
-  "recon_every": 5,
+  "recon_every": 20,
   "salvo_every": 10,
+  "nuke_every": 50,
   "torpedo_from_turn": 21,
   "torpedo_length": 21,
   "caliber_size": 3,
@@ -13,5 +14,5 @@
   "last_word_size": 5,
   "repair_cells": 3,
   "victory_area": 270,
-  "max_plies": 500
+  "max_plies": 700
 }

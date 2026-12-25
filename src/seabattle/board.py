@@ -14,7 +14,6 @@ import numpy as np
 
 from .fleet import Config, Fleet, normalize
 
-SHOT_KINDS = ("normal", "caliber", "main_caliber", "torpedo", "last_word")
 ROW, COLUMN = "row", "column"
 
 
@@ -57,6 +56,12 @@ def sector_of(cell: int, cfg: Config) -> int:
     return r // cfg.sector_size * cfg.sectors_per_side + c // cfg.sector_size
 
 
+def sector_cells(sector: int, cfg: Config) -> tuple[int, ...]:
+    n, k = cfg.board_size, cfg.sector_size
+    sr, sc = divmod(sector, cfg.sectors_per_side)
+    return tuple(r * n + c for r in range(sr * k, sr * k + k) for c in range(sc * k, sc * k + k))
+
+
 def neighbours(cell: int, size: int) -> list[int]:
     """До восьми соседних клеток, включая угловые."""
     r, c = divmod(cell, size)
@@ -94,10 +99,15 @@ def zone_extent(kind: str, cfg: Config, axis: str | None = None) -> tuple[int, i
 
 
 def shot_zone(kind: str, center: int, cfg: Config, axis: str | None = None) -> tuple[int, ...]:
-    """Клетки, накрытые выстрелом. Часть за краем поля сгорает."""
+    """Клетки, накрытые выстрелом. Часть за краем поля сгорает.
+
+    Ядерный удар (`nuke`) накрывает весь сектор, в котором лежит указанная клетка.
+    """
     n = cfg.board_size
     if not 0 <= center < n * n:
         raise RuleError("центр выстрела вне поля")
+    if kind == "nuke":
+        return sector_cells(sector_of(center, cfg), cfg)
     height, width = zone_extent(kind, cfg, axis)
     r, c = divmod(center, n)
     dr, dc = height // 2, width // 2
@@ -174,14 +184,8 @@ class Board:
 
     def answer_recon(self, sector: int) -> bool:
         """Есть ли в секторе непотопленный корабль, кроме скрытного."""
-        n, k = self.cfg.board_size, self.cfg.sector_size
-        sr, sc = divmod(sector, self.cfg.sectors_per_side)
-        for r in range(sr * k, sr * k + k):
-            for cell in range(r * n + sc * k, r * n + sc * k + k):
-                sid = self._grid.get(cell)
-                if sid is not None and sid not in self.sunk and sid not in self._stealth:
-                    return True
-        return False
+        ships = {self._grid.get(cell) for cell in sector_cells(sector, self.cfg)}
+        return bool(ships - {None} - self.sunk - self._stealth)
 
     def answer_shot(self, zone: Sequence[int]) -> Answer:
         """Разрешает один выстрел и возвращает объявление."""

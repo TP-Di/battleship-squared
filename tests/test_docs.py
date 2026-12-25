@@ -33,7 +33,7 @@ def example(fleet, cfg, make_board):
         placement[ship_id] = place(fleet.by_id[ship_id], corner, cfg)
     enemy = Board(fleet, cfg, placement, range(9900, 9905))
     match = Match(fleet, cfg, (make_board(), enemy))
-    match.at(10)
+    match.at(cfg.recon_every)
     return match
 
 
@@ -85,6 +85,7 @@ def test_rules_quote_config_numbers(cfg):
         f"После {cfg.max_plies}-го хода партии ({cfg.max_plies // 2} ходов каждого)",
         f"номер хода делится на {cfg.recon_every} ",
         f"номер хода делится на {cfg.salvo_every} ",
+        f"номер хода делится на {cfg.nuke_every} ",
         f"с {cfg.torpedo_from_turn}-го хода",
         f"{cfg.mine_count} мин; мина занимает одну клетку",
         f"линия 1×{cfg.torpedo_length} ",

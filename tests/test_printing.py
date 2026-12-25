@@ -24,7 +24,7 @@ def pages(pdf):
 def test_page_counts(pdfs):
     assert pages(pdfs["field"]) == 8         # два комплекта по 4 листа
     assert pages(pdfs["cards"]) == 5         # 40 карточек по 8
-    assert pages(pdfs["battle_log"]) == 10   # 250 ходов по 25
+    assert pages(pdfs["battle_log"]) == 14   # 350 ходов по 25
     assert 2 <= pages(pdfs["rules"]) <= 3
 
 

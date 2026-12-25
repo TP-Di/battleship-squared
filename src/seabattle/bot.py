@@ -477,6 +477,11 @@ class Bot:
     def choose_sector(self) -> int:
         return int((self.model.recon_gain() + self._sector_noise).argmax())
 
+    def choose_nuke(self) -> int:
+        k, m = self.cfg.sector_size, self.cfg.sectors_per_side
+        gain = self.model.probabilities().reshape(m, k, m, k).sum((1, 3)).ravel()
+        return int((gain + self._sector_noise).argmax())
+
     def choose_shot(self) -> int:
         targets = self.model.targets()
         value = targets if targets is not None else self.model.probabilities()

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from .board import Answer, RuleError, check_repair_count, shot_zone
+from .board import Answer, RuleError, check_repair_count, sector_cells, shot_zone
 from .fleet import Config, Fleet
 
 
@@ -86,6 +86,7 @@ class Player(Protocol):
 
     def observe(self, event: Event) -> None: ...
     def choose_sector(self) -> int: ...
+    def choose_nuke(self) -> int: ...
     def choose_salvo(self, ship_ids: tuple[int, ...]) -> tuple[int, int]: ...
     def choose_shot(self) -> int: ...
     def choose_torpedo(self, ship_ids: tuple[int, ...]) -> tuple[int, int, str] | None: ...
@@ -158,6 +159,8 @@ class Game:
 
         if turn % cfg.recon_every == 0:
             self._recon(side)
+        if turn % cfg.nuke_every == 0:
+            self._nuke(side)
         if turn % cfg.salvo_every == 0:
             self._salvo(side)
         if self.result is None and not shot_lost:
@@ -169,11 +172,18 @@ class Game:
 
     def _recon(self, side: int) -> None:
         for _ in range(1 + len(self.records[side].alive("aviation"))):
-            sector = self._players[side].choose_sector()
-            if not 0 <= sector < self.cfg.sectors_per_side ** 2:
-                raise RuleError("такого сектора нет")
+            sector = self._check_sector(self._players[side].choose_sector())
             found = self._defences[1 - side].answer_recon(sector)
             self._emit(ReconAnswered(side, sector, found))
+
+    def _check_sector(self, sector: int) -> int:
+        if not 0 <= sector < self.cfg.sectors_per_side ** 2:
+            raise RuleError("такого сектора нет")
+        return sector
+
+    def _nuke(self, side: int) -> None:
+        sector = self._check_sector(self._players[side].choose_nuke())
+        self._shoot(side, "nuke", sector_cells(sector, self.cfg)[0])
 
     def _salvo(self, side: int) -> None:
         fired: set[int] = set()

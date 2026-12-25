@@ -41,8 +41,8 @@ def test_every_skill_is_used(fleet):
 
 
 def test_config_matches_approved_numbers(cfg):
-    assert (cfg.recon_every, cfg.salvo_every, cfg.torpedo_from_turn) == (5, 10, 21)
-    assert (cfg.victory_area, cfg.max_plies, cfg.mine_count) == (270, 500, 5)
+    assert (cfg.recon_every, cfg.salvo_every, cfg.nuke_every, cfg.torpedo_from_turn) == (20, 10, 50, 21)
+    assert (cfg.victory_area, cfg.max_plies, cfg.mine_count) == (270, 700, 5)
 
 
 def test_orientations(fleet):

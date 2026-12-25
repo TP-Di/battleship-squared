@@ -30,6 +30,7 @@ class Config:
     mine_count: int
     recon_every: int
     salvo_every: int
+    nuke_every: int
     torpedo_from_turn: int
     torpedo_length: int
     caliber_size: int

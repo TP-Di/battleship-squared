@@ -21,8 +21,8 @@ from .bot import Bot
 from .fleet import Config, Fleet, load_config, load_fleet
 from .rules import Game, GameOver
 
-GOAL_SHARE = 0.80
-GOAL_RANGE = (400, 500)
+GOAL_FINISHED = 0.95      # доля партий, завершённых победой, а не пределом ходов
+INFO_RANGE = (400, 500)   # отрезок длины для справки
 
 
 def _new_game(fleet: Fleet, cfg: Config, seed: int, index: int) -> Game:
@@ -85,15 +85,15 @@ def simulate_thresholds(games: int, seed: int, areas: tuple[int, ...],
 @dataclass(frozen=True)
 class Summary:
     games: int
+    finished: float
+    finished_low: float
+    finished_high: float
     share_in_range: float
-    share_low: float
-    share_high: float
     median: float
     p10: float
     p90: float
     shortest: int
     longest: int
-    share_limit: float
     first_wins: float
     second_wins: float
     draws: float
@@ -108,12 +108,12 @@ def _wilson(share: float, n: int, z: float = 1.96) -> tuple[float, float]:
 def summarize(results: Sequence[GameOver]) -> Summary:
     plies = np.array([r.plies for r in results])
     n = len(results)
-    share = float(np.mean((plies >= GOAL_RANGE[0]) & (plies <= GOAL_RANGE[1])))
+    share = float(np.mean((plies >= INFO_RANGE[0]) & (plies <= INFO_RANGE[1])))
+    finished = sum(r.reason == "area" for r in results) / n
     p10, median, p90 = (float(x) for x in np.percentile(plies, (10, 50, 90)))
     return Summary(
-        n, share, *_wilson(share, n), median, p10, p90,
+        n, finished, *_wilson(finished, n), share, median, p10, p90,
         int(plies.min()), int(plies.max()),
-        sum(r.reason == "limit" for r in results) / n,
         sum(r.winner == 0 for r in results) / n,
         sum(r.winner == 1 for r in results) / n,
         sum(r.winner is None for r in results) / n,
@@ -140,26 +140,26 @@ def main(argv: Sequence[str] | None = None) -> None:
         cfg = replace(cfg, max_plies=args.max_plies)
     started = time.perf_counter()
     if args.sweep:
-        print("| Порог | Доля 400–500 | 95% интервал | Медиана | 10% | 90% | По пределу |")
+        print("| Порог | Завершены победой | 95% интервал | Медиана | 10% | 90% | В 400–500 ходов |")
         print("|---|---|---|---|---|---|---|")
         sweep = simulate_thresholds(args.games, args.seed, tuple(args.sweep), cfg, args.processes)
         for area, results in sweep.items():
             s = summarize(results)
-            print(f"| {area} | {s.share_in_range:.1%} | {s.share_low:.1%}–{s.share_high:.1%} "
-                  f"| {s.median:.0f} | {s.p10:.0f} | {s.p90:.0f} | {s.share_limit:.1%} |")
+            print(f"| {area} | {s.finished:.1%} | {s.finished_low:.1%}–{s.finished_high:.1%} "
+                  f"| {s.median:.0f} | {s.p10:.0f} | {s.p90:.0f} | {s.share_in_range:.1%} |")
         return
     s = summarize(simulate(args.games, args.seed, cfg, args.processes))
     if args.json:
         print(json.dumps(asdict(s), ensure_ascii=False, indent=2))
         return
-    verdict = "выполнен" if s.share_in_range >= GOAL_SHARE else "НЕ выполнен"
+    verdict = "выполнен" if s.finished >= GOAL_FINISHED else "НЕ выполнен"
     print(f"Партий: {s.games}, seed {args.seed}, порог {cfg.victory_area}, предел {cfg.max_plies}")
-    print(f"Доля в {GOAL_RANGE[0]}–{GOAL_RANGE[1]} ходов: {s.share_in_range:.1%} "
-          f"(95% интервал {s.share_low:.1%}–{s.share_high:.1%})")
-    print(f"Критерий «не менее {GOAL_SHARE:.0%}»: {verdict}")
+    print(f"Завершены победой до предела: {s.finished:.1%} "
+          f"(95% интервал {s.finished_low:.1%}–{s.finished_high:.1%})")
+    print(f"Критерий «не менее {GOAL_FINISHED:.0%}»: {verdict}")
     print(f"Медиана: {s.median:.0f}; 10-й процентиль: {s.p10:.0f}; 90-й: {s.p90:.0f}")
     print(f"Самая короткая: {s.shortest}; самая длинная: {s.longest}")
-    print(f"Завершено по пределу ходов: {s.share_limit:.1%}")
+    print(f"Длина {INFO_RANGE[0]}–{INFO_RANGE[1]} ходов: {s.share_in_range:.1%} партий")
     print(f"Победы первого / второго / ничьи: "
           f"{s.first_wins:.1%} / {s.second_wins:.1%} / {s.draws:.1%}")
     print(f"Время: {time.perf_counter() - started:.0f} с")

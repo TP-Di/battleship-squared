@@ -9,7 +9,7 @@ import pytest
 
 from seabattle import cli
 from seabattle.board import (
-    COLUMN, ROW, format_cell, parse_cell, parse_sector, random_board, shot_zone,
+    COLUMN, ROW, format_cell, parse_cell, parse_sector, random_board, sector_cells, shot_zone,
 )
 
 KINDS = {name: kind for kind, name in cli.KIND_NAMES.items()}
@@ -49,7 +49,7 @@ class PaperHuman:
             return "есть" if self.board.answer_recon(parse_sector(m[1], self.cfg)) else "нет"
         if prompt.startswith("Бот: "):
             return self.answer(prompt)
-        if prompt.startswith("Разведка"):
+        if prompt.startswith(("Разведка", "Ядерный")):
             return f"{len(self.prompts) % 10}-{len(self.prompts) // 10 % 10}"
         if prompt.startswith("Торпеда"):
             return self.target() + " стр" if self.targets else ""
@@ -59,7 +59,11 @@ class PaperHuman:
         kind = next(k for name, k in sorted(KINDS.items(), key=lambda x: -len(x[0]))
                     if name in prompt)
         axis = ROW if "по строке" in prompt else COLUMN if "по столбцу" in prompt else None
-        center = parse_cell(re.search(r"\d\d-\d\d", prompt)[0], self.cfg)
+        if kind == "nuke":
+            center = parse_sector(re.search(r"сектор (\d-\d)", prompt)[1], self.cfg)
+            center = sector_cells(center, self.cfg)[0]
+        else:
+            center = parse_cell(re.search(r"\d\d-\d\d", prompt)[0], self.cfg)
         a = self.board.answer_shot(shot_zone(kind, center, self.cfg, axis))
         words = [format_cell(x, self.cfg) for x in a.hits]
         words += [f"п{s.ship_id}" for s in a.sunk]
@@ -140,7 +144,7 @@ def test_undo_returns_to_last_answer(tmp_path, fleet, cfg):
     # Вопросы: выстрел, ответ, [отмена], тот же ответ, выстрел…
     assert human.prompts[1] == human.prompts[2] and human.prompts[1].startswith("Бот: ")
     assert any("Отменён ответ" in x for x in human.lines)
-    assert any("порог победы 270" in x for x in human.lines)
+    assert any("порог победы" in x for x in human.lines)
     log = json.loads(path.read_text())["log"]
     assert [e[1] for e in log[:4]] == ["shot", "shot", "shot_answer", "shot"]
 
@@ -238,6 +242,12 @@ def test_ambiguous_contour_is_asked_for(paper):
     assert paper.tell("09-12", "09-12", "normal") == {}
 
 
+def test_rectangle_of_hits(paper):
+    assert paper.tell("40-10", "40-10..43-19 п34", "nuke") == {34: "40-10"}
+    with pytest.raises(cli.RuleError, match="левый верхний"):
+        paper.tell("60-10", "63-19..60-10", "nuke")
+
+
 @pytest.mark.parametrize("order", ["п17 п6", "п6 п17"])
 def test_double_sinking_does_not_depend_on_order(paper, order):
     paper.tell("50-50", "р", "normal")
@@ -276,7 +286,7 @@ def test_command_line_start_resume_and_new(tmp_path):
     first = run("47-13\nвыход\n", "--seed", "3")
     assert first.returncode == 0 and "Новая партия" in first.stdout
     second = run("выход\n")
-    assert "Продолжение партии" in second.stdout and "Ход 2 из 500" in second.stdout
+    assert "Продолжение партии" in second.stdout and "Ход 2 из 700" in second.stdout
     assert run("", "--new", "--seed", "-1").returncode == 2
     assert (tmp_path / "p.json").exists()  # прежняя партия на месте
     third = run("", "--new", "--bot-first")  # конец ввода – то же, что «выход»

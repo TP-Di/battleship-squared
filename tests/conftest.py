@@ -40,7 +40,7 @@ class Scripted:
 
     def __init__(self, cfg):
         self.idle = cfg.board_size ** 2 - 1
-        self.shots, self.salvo, self.sectors = [], [], []
+        self.shots, self.salvo, self.sectors, self.nukes = [], [], [], []
         self.torpedoes, self.last_words, self.repairs = [], [], []
         self.events, self.salvo_offers = [], []
 
@@ -49,6 +49,9 @@ class Scripted:
 
     def choose_sector(self):
         return self.sectors.pop(0) if self.sectors else 99
+
+    def choose_nuke(self):
+        return self.nukes.pop(0) if self.nukes else 99
 
     def choose_salvo(self, ship_ids):
         self.salvo_offers.append(ship_ids)

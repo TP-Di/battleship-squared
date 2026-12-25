@@ -30,7 +30,7 @@ def last_answer(match) -> Answer:
 # --- порядок хода ----------------------------------------------------------
 
 def test_turn_order_and_schedule(match):
-    match.play(40)
+    match.play(200)
     schedule = {}
     for e in match.players[0].events:
         if isinstance(e, TurnStarted) and e.side == 0:
@@ -43,7 +43,8 @@ def test_turn_order_and_schedule(match):
             current.append(e.shot.kind)
     salvo = ["main_caliber"] + ["caliber"] * 5
     for turn, actions in schedule.items():
-        expected = (["recon"] * 4 if turn % 5 == 0 else []) + (salvo if turn % 10 == 0 else [])
+        expected = (["recon"] * 4 if turn % 20 == 0 else [])
+        expected += (["nuke"] if turn % 50 == 0 else []) + (salvo if turn % 10 == 0 else [])
         assert actions == expected + ["normal"], turn
 
 
@@ -69,7 +70,7 @@ def test_both_players_get_same_events(match):
 
 def test_aviation_adds_sector_per_living_carrier(match):
     match.sink(0, ENTERPRISE, FORD)
-    match.at(5)
+    match.at(20)
     match.play()
     assert len(match.players[0].seen(ReconAnswered, 0)) == 2
 
@@ -121,6 +122,25 @@ def test_ship_sunk_during_salvo_does_not_fire(match):
     fired = [e.shot.ship_id for e in match.players[0].seen(ShotAnswered, 0)]
     assert 10 not in fired and YAMATO in fired
     assert 10 in match.game.records[0].sunk
+
+
+def test_nuke_hits_whole_sector_as_one_shot(match, cfg):
+    """Сектор 0-0: все корабли в нём поражены, броня держит один удар, мины срабатывают."""
+    board = match.boards[1]
+    match.players[0].nukes = [0]
+    match.at(cfg.nuke_every)
+    match.play()
+    first = match.players[0].seen(ShotAnswered, 0)[0]
+    assert first.shot.kind == "nuke" and len(first.shot.zone) == 100
+    assert {(c // 1000, c % 100 // 10) for c in first.shot.zone} == {(0, 0)}
+    in_sector = {c for sid, cells in board.placement.items() for c in cells
+                 if c in first.shot.zone and match.fleet.by_id[sid].skill != "armor"}
+    assert set(first.answer.hits) == in_sector and first.answer.sunk
+    match.players[0].nukes = [90]
+    match.game.own_turns[0] = cfg.nuke_every - 1
+    match.game.ply = 0
+    match.play()
+    assert [e for e in match.players[0].seen(ShotAnswered, 0) if e.shot.kind == "nuke"][1].answer.mine
 
 
 def test_salvo_rejects_ship_that_cannot_fire(match):
@@ -219,7 +239,7 @@ def test_mine_during_salvo_keeps_current_normal_shot(match):
 
 def test_salvo_goes_on_when_normal_shot_is_lost(match):
     match.players[0].shots = [9900]
-    match.at(9)
+    match.at(19)
     match.play(3)
     assert kinds(match) == ["normal", "main_caliber"] + ["caliber"] * 5
     assert len(match.players[0].seen(ReconAnswered, 0)) == 4
@@ -342,99 +362,108 @@ def test_repair_is_offered_after_last_word(match):
 
 # --- победа ----------------------------------------------------------------
 
-BIG = (FORD, KUZNETSOV, YAMATO, BISMARCK, ENTERPRISE, 37, 27, AKULA, 39)  # 215 клеток
+@pytest.fixture
+def ships_of_area(fleet):
+    """Подбирает корабли заданной общей площади, не трогая нужные тестам."""
+    def pick(area, keep=(PT109, BRANDER, HUNLEY, 21)):
+        sums = {0: ()}
+        for s in fleet.ships:
+            if s.id not in keep:
+                for total, ids in list(sums.items()):
+                    sums.setdefault(total + s.area, (*ids, s.id))
+        return sums[area]
+    return pick
 
 
-def test_victory_needs_270_cells(match):
-    match.sink(1, *BIG, 20, ZUMWALT, 24, 38)           # 256
-    match.sink(1, 2)                                   # 264
-    match.sink(1, 10)                                  # 269
+def test_victory_needs_exact_area(match, cfg, ships_of_area):
+    match.sink(1, *ships_of_area(cfg.victory_area - 1))
     match.play()
     assert match.game.result is None
     match.at(2)
     match.players[0].shots = [match.boards[1].placement[PT109][0]]
     match.play()
-    assert match.game.result == GameOver(0, "area", 3, (270, 0), (270, 0))
+    won = (cfg.victory_area, 0)
+    assert match.game.result == GameOver(0, "area", 3, won, won)
     with pytest.raises(RuleError):
         match.play()
 
 
-def test_brander_sunk_in_deciding_turn_still_answers(match):
+def test_brander_sunk_in_deciding_turn_still_answers(match, cfg, ships_of_area):
     """Гибель брандера даёт порог, но сначала выполняется его ответ."""
-    match.sink(1, *BIG, 20, ZUMWALT, 24, 38, 2, 10)    # 269
+    match.sink(1, *ships_of_area(cfg.victory_area - 1))
     match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
     match.players[1].last_words = [center_of(match, 0, FORD)]
     match.play()
     over = match.game.result
-    assert (over.winner, over.sunk_area[0]) == (0, 270)
+    assert (over.winner, over.sunk_area[0]) == (0, cfg.victory_area)
     assert over.hit_count[1] > 0
 
 
-def test_both_reach_threshold_at_once(match):
+def test_both_reach_threshold_at_once(match, cfg, ships_of_area):
     """Ответ брандера топит больше: побеждает его владелец, хотя ход чужой."""
-    match.sink(1, *BIG, 20, ZUMWALT, 24, 38, 2, 10)    # 269, брандер даст 270
-    match.sink(0, *BIG, 20, ZUMWALT, 24, 38, 2)        # 264
-    match.damage(0, match.boards[0].placement[21][:-1])
+    match.sink(1, *ships_of_area(cfg.victory_area - 1))
+    match.sink(0, *ships_of_area(cfg.victory_area - 1))
+    warrior = match.boards[0].placement[21]
+    match.damage(0, warrior[:-1])
     match.players[0].shots = [match.boards[1].placement[BRANDER][0]]
-    # «Уорриор» (6 клеток) добит: 264 + 6 = 270, а зона 5×5 задевает и соседей.
-    match.players[1].last_words = [match.boards[0].placement[21][-1]]
+    match.players[1].last_words = [warrior[-1]]  # «Уорриор» добит: ещё 6 клеток
     match.play()
     over = match.game.result
-    assert over.reason == "area" and min(over.sunk_area) >= 270
-    expected = max((0, 1), key=lambda i: (over.sunk_area[i], over.hit_count[i]))
-    assert over.winner == expected == 1
+    assert over.reason == "area" and min(over.sunk_area) >= cfg.victory_area
+    assert over.sunk_area[1] > over.sunk_area[0] and over.winner == 1
 
 
 @pytest.mark.parametrize("in_salvo", [True, False])
-def test_nothing_happens_after_victory(match, in_salvo):
+def test_nothing_happens_after_victory(match, cfg, ships_of_area, in_salvo):
     """Порог достигнут в залпе или обычным выстрелом: дальше ничего не стреляет."""
-    match.sink(1, *BIG, 20, ZUMWALT, 24, 38, 2, 10)    # 269
+    match.sink(1, *ships_of_area(cfg.victory_area - 1, keep=(PT109, HUNLEY)))
     target = match.boards[1].placement[PT109][0]
     match.players[0].salvo = [target if in_salvo else 5050] + [5050] * 5
     match.players[0].shots = [target]
     match.players[0].torpedoes = [(HUNLEY, 5050, ROW)]
     match.at(30)
+    guns = len(match.game.records[0].alive("caliber")) + 1
     match.play()
-    assert len(kinds(match)) == (1 if in_salvo else 7)
+    assert len(kinds(match)) == (1 if in_salvo else guns + 1)
     assert len(match.players[0].seen(GameOver)) == 1
     assert isinstance(match.players[0].events[-1], GameOver)
 
 
-def test_full_tie_at_threshold(match):
-    ships = (*BIG, 20, ZUMWALT, 24, 38, 2, 10)
+def test_full_tie_at_threshold(match, cfg, ships_of_area):
+    ships = ships_of_area(cfg.victory_area - 1)
     match.sink(1, *ships)
-    match.sink(0, *ships)
-    match.sink(0, PT109)
+    match.sink(0, *ships, PT109)
     match.players[0].shots = [match.boards[1].placement[PT109][0]]
     match.play()
-    assert match.game.result == GameOver(None, "area", 1, (270, 270), (270, 270))
+    both = (cfg.victory_area, cfg.victory_area)
+    assert match.game.result == GameOver(None, "area", 1, both, both)
 
 
-def test_draw_after_500_turns(match):
-    match.at(250)
+def test_draw_after_last_turn(match, cfg):
+    match.at(cfg.max_plies // 2)
     match.play()
     assert match.game.result is None
     match.play()
-    assert match.game.result == GameOver(None, "limit", 500, (0, 0), (0, 0))
+    assert match.game.result == GameOver(None, "limit", cfg.max_plies, (0, 0), (0, 0))
 
 
 @pytest.mark.parametrize("sunk,hits,winner", [
     ((TRIREME,), (), 0), ((), (0, 1), 0), ((PT109,), (0, 1, 2, 3), 0),
 ])
-def test_limit_compares_area_then_hits(match, sunk, hits, winner):
+def test_limit_compares_area_then_hits(match, cfg, sunk, hits, winner):
     match.sink(1, *sunk)
     match.damage(1, [match.boards[1].placement[FORD][i] for i in hits])
     if len(hits) == 4:  # у второго больше попаданий, но меньше потопленной площади
         match.damage(0, match.boards[0].placement[FORD][:20])
-    match.at(250, side=1)
+    match.at(cfg.max_plies // 2, side=1)
     match.play()
     assert match.game.result.reason == "limit"
     assert match.game.result.winner == winner
 
 
-def test_victory_on_last_turn_counts_as_area(match):
-    match.sink(0, *BIG, 20, ZUMWALT, 24, 38, 2, 10)
-    match.at(250, side=1)
+def test_victory_on_last_turn_counts_as_area(match, cfg, ships_of_area):
+    match.sink(0, *ships_of_area(cfg.victory_area - 1))
+    match.at(cfg.max_plies // 2, side=1)
     match.players[1].shots = [match.boards[0].placement[PT109][0]]
     match.players[1].salvo = [5050] * 6
     match.play()
