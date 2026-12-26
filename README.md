@@ -86,8 +86,20 @@ python -m seabattle.simulate --games 1000 --seed 1 --sweep 260 270 280
 | `data/fleet.json`, `data/config.json` | состав флота и все числа правил |
 | `docs/rules_ru.md` | устав |
 | `docs/fleet_sources.md` | источники фактов о кораблях |
-| `src/seabattle/` | `fleet`, `board`, `rules`, `bot`, `train`, `simulate`, `cli`, `printing`, `web` |
+| `src/seabattle/` | `fleet`, `board`, `rules`, `bot`, `train`, `simulate`, `cli`, `printing`, `web`, `arena`, `botkit` |
 | `web/` | код и страница браузерной игры |
+
+## Арена ботов
+
+Своего бота можно написать в одном файле и сыграть им против других: `docs/bot_api.md`.
+
+```
+python -m seabattle.arena check мой_бот.py
+python -m seabattle.arena duel мой_бот.py trained --games 40
+python -m seabattle.arena tournament папка_с_ботами --games 10
+```
+
+Каждый бот работает в отдельном процессе и видит только объявления. Арене нужна Linux или macOS.
 
 ## Бот и обучение
 
