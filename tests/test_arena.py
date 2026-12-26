@@ -66,6 +66,10 @@ def test_slow_and_dead_bots_do_not_stop_the_game(write, monkeypatch):
     monkeypatch.setattr(arena, "GAME_SECONDS", 0.5)
     slow = arena.play(write("    def choose_shot(self): time.sleep(9)\n", "slow.py"), "simple", 2)
     assert "время бота вышло" in slow.faults[0][-1] and len(slow.faults[0]) == 1
+    busy = arena.play(write("    def choose_shot(self):\n        end = time.process_time() + 0.1\n"
+                            "        while time.process_time() < end: pass\n"
+                            "        return super().choose_shot()\n", "busy.py"), "simple", 2)
+    assert "время бота вышло" in busy.faults[0][-1] and 0.5 <= busy.seconds[0] < 1
     dead = arena.play(write("    def choose_shot(self): raise SystemExit\n", "dead.py"), "simple", 2)
     assert "завершился" in dead.faults[0][-1] and dead.plies > 100
 

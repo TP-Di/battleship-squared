@@ -6,6 +6,7 @@ import os
 import resource
 import runpy
 import sys
+import time
 import traceback
 
 import numpy as np
@@ -43,11 +44,13 @@ def main() -> None:
                 bot = module["Bot"](message["info"], message["seed"])
             for event in message["events"]:
                 bot.observe(event)
-            answer = {"value": _plain(getattr(bot, message["ask"])(*message["args"]))}
+            answer = {"value": _plain(getattr(bot, message["ask"])(*message["args"])),
+                      "cpu": time.process_time()}
             text = json.dumps(answer)
         except Exception as error:
             where = traceback.extract_tb(error.__traceback__)[-1]
-            text = json.dumps({"error": f"{type(error).__name__}: {error} (строка {where.lineno})"})
+            text = json.dumps({"error": f"{type(error).__name__}: {error} (строка {where.lineno})",
+                               "cpu": time.process_time()})
         out.write(text + "\n")
         out.flush()
 

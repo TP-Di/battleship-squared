@@ -35,7 +35,8 @@ from .rules import (
     Event, Game, GameOver, ReconAnswered, Repaired, ShotAnswered, TurnStarted,
 )
 
-GAME_SECONDS = 6.0    # время бота на партию
+GAME_SECONDS = 6.0    # процессорное время бота на партию
+WALL_FACTOR = 5.0     # во столько раз дольше можно ждать по часам: машина бывает занята
 START_SECONDS = 10.0  # запуск процесса и расстановка
 BUILTIN = ("simple", "trained")
 ALLOWED_MODULES = {
@@ -135,6 +136,7 @@ class Remote:
             [sys.executable, "-I", "-m", "seabattle.arena_worker", str(path)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
         self._buffer = b""
+        self.cpu = 0.0  # израсходовано ботом, по его собственному счётчику
         self._first = {"info": info, "seed": seed}
 
     def ask(self, message: dict, seconds: float):
@@ -158,6 +160,7 @@ class Remote:
             self._buffer += chunk
         line, self._buffer = self._buffer.split(b"\n", 1)
         answer = json.loads(line)
+        self.cpu = answer["cpu"]
         if "error" in answer:
             raise RuntimeError(answer["error"])
         return answer["value"]
@@ -169,6 +172,8 @@ class Remote:
 
 class Local:
     """Встроенный бот на той же заготовке, без отдельного процесса."""
+
+    cpu = 0.0
 
     def __init__(self, bot: BaseBot) -> None:
         self._bot = bot
@@ -193,27 +198,30 @@ class Entrant:
         self._link, self._fleet, self._cfg, self._side = link, fleet, cfg, side
         self._spare = BaseBot(game_info(fleet, cfg), seed)
         self._events: list[dict] = []
-        self.left = GAME_SECONDS
+        self._start_cpu = 0.0  # запуск и расстановка в лимит партии не входят
         self.faults: list[str] = []
         self.alive = True
 
     def _ask(self, name: str, convert, *args, seconds: float | None = None):
         if self.alive:
-            started = time.monotonic()
             try:
+                if self.left <= 0:
+                    raise TimeoutError("время бота вышло")
                 events, self._events = self._events, []
                 value = self._link.ask({"events": events, "ask": name, "args": args},
-                                       self.left if seconds is None else seconds)
+                                       self.left * WALL_FACTOR if seconds is None else seconds)
                 return convert(value)
             except (TimeoutError, ConnectionError) as error:
                 self.alive = False
                 self.faults.append(f"{name}: {error}; дальше играет заготовка")
             except Exception as error:  # ответ чужого кода может быть любым
                 self.faults.append(f"{name}: {error}")
-            finally:
-                if seconds is None:
-                    self.left -= time.monotonic() - started
         return convert(getattr(self._spare, name)(*args))
+
+    @property
+    def left(self) -> float:
+        """Остаток процессорного времени на партию."""
+        return GAME_SECONDS - (self._link.cpu - self._start_cpu)
 
     def place(self) -> Board:
         def convert(value) -> Board:
@@ -224,6 +232,7 @@ class Entrant:
                          [_index(c, n) for c in mines])
 
         board = self._ask("place", convert, seconds=START_SECONDS)
+        self._start_cpu = self._link.cpu
         n = self._cfg.board_size
         self._tell({"type": "placed",
                     "ships": {i: [_pair(x, n) for x in c] for i, c in board.placement.items()}})
