@@ -63,7 +63,8 @@ HELP = """
 Умения: разведка, залп, удар, торпеда. Готовое применяют в начале своего хода по
 желанию, хватает первых букв; Enter – сразу обычный выстрел. Перезарядка идёт с
 применения.
-Торпеда: 47-13 стр (по строке) или 47-13 стл (по столбцу); Enter – передумать.
+Торпеда: 47-13 стр (по строке) или 47-13 стл (по столбцу); Enter – отложить
+до следующего хода.
 
 Команды в любой момент:
   счёт     потопленная площадь и живые корабли
@@ -368,7 +369,7 @@ class HumanPlayer:
             return ship_id, self._cell(words[0]), AXES[words[1]]
 
         ready = ", ".join(self._name(x) for x in ship_ids)
-        return self._session.human("torpedo", f"Торпеда ({ready}); Enter – передумать:", parse)
+        return self._session.human("torpedo", f"Торпеда ({ready}); Enter – отложить до следующего хода:", parse)
 
     def choose_repair(self) -> tuple[int, ...] | None:
         cells, self.pending_repair = self.pending_repair, None

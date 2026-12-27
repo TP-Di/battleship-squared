@@ -222,14 +222,14 @@
     Object.entries(SKILL).forEach(([s, [name, every]], i) => {
       const b = $('counts').children[i], none = s === 'salvo' ? !guns : s === 'torpedo' && !tubes, wait = left(ME, s), ok = !none && !wait;
       b.className = none ? 'none' : ok ? 'ready' : ''; b.setAttribute('aria-disabled', !(ok && mine)); b.setAttribute('aria-pressed', !!ask && ask.skill === s);
-      b.innerHTML = `<span><b>${name}</b><small>${none ? (s === 'salvo' ? 'орудий нет' : 'больше нет') : ok ? what[s] : `через ${plural(wait, 'ход', 'хода', 'ходов')}`}</small></span>`
-        + (ok ? '<em>готово</em>' : '') + `<u style="width:${none ? 0 : 100 * (1 - Math.min(wait / cfg[every], 1))}%"></u>`;
+      b.innerHTML = `<span><b>${name}</b><small>${none ? (s === 'salvo' ? 'орудий нет' : 'больше нет') : ok ? what[s] : `через ${wait}<i> ${plural(wait, 'ход', 'хода', 'ходов').split(' ')[1]}</i>`}</small></span>`
+        + (ok ? `<em>${ask && ask.skill === s ? '✓' : 'готово'}</em>` : '') + `<u style="width:${none ? 0 : 100 * (1 - Math.min(wait / cfg[every], 1))}%"></u>`;
     });
     const mended = S.game.records[ME].repairUsed, dock = live('repair').length;
     const rows = [['Мины', live('mines').length ? `действуют: ${S.boards[ME].liveMines.size}` : 'нет «Амура»', !live('mines').length],
       ['Ремонт', mended ? 'сделан' : !dock ? 'нет «Вестала»' : null, mended || !dock]];
     $('arms').innerHTML = rows.map(([a, b, off]) => `<tr class="${off ? 'off' : ''}"><td>${a}</td><td>${b ?? '<select id="mend" aria-label="Когда чинить"><option value="auto">автоматически</option><option value="next">при ударе</option><option value="hold">приберечь</option></select>'}</td></tr>`).join('');
-    if ($('mend')) { $('mend').value = mend; $('mend').onchange = e => { mend = e.target.value; }; }
+    if ($('mend')) { $('mend').value = mend; $('mend').onchange = e => { S.data.mend = mend = e.target.value; store(); }; }
   }
   $('skills').innerHTML = [['Авианосцы', '3', 'по сектору разведки'], ['Калибр', '6', 'по выстрелу в залпе'], ['Торпеды', '3', `линия в ${cfg.torpedo_length} клетку`],
     ['Броня', '3', 'держит первый удар'], ['Вестал', '1', 'чинит до 3 клеток'], ['Амур', '1', 'мины действуют, пока цел'], ['Замволт', '1', 'не виден разведке'], ['Брандер', '1', 'потопленный бьёт 5×5']].map(([a, b, c]) => `<tr><td>${a}${b > 1 ? ', ' + b : ''}</td><td>${c}</td></tr>`).join('');
@@ -287,7 +287,7 @@
     $('tools').replaceChildren(...list.map(([text, act, cls, pressed]) => {
       const b = document.createElement('button'); b.textContent = text; b.onclick = act; if (cls) b.className = cls;
       if (pressed !== undefined) b.setAttribute('aria-pressed', pressed); return b; }));
-    if (kept) [...$('tools').children].find(b => b.textContent === kept)?.focus({preventScroll: true});
+    if (kept) ([...$('tools').children].find(b => b.textContent === kept) || $('main')).focus({preventScroll: true});
   };
 
   // --- партия ---
@@ -303,11 +303,11 @@
     const id = ++run, rnd = Sea.random(data.seed);
     const boards = data.boards.map(b => new Sea.Board(fleet, cfg, b.ships, b.mines.slice()));
     const strategy = data.level === 'easy' ? {...trained, reading: 0} : trained;
-    S = {data, boards, sectors: new Map(), shotAt: new Set(), shots: new Set(), lines: [[], []], stale: [false, false], queue: [], staff: false, lost: false,
+    S = {data, boards, sectors: new Map(), shotAt: new Set(), shots: new Set(), lines: [[], []], stale: [false, false], queue: [], lost: false,
       bot: new SeaBot.Bot(fleet, cfg, BOT, boards[BOT], rnd, strategy),
       scout: new SeaBot.Bot(fleet, cfg, ME, boards[ME], rnd, {...trained, reading: 0})};
     S.game = new Sea.Game(fleet, cfg, boards, onEvent);
-    mode = document.body.dataset.mode = 'battle'; last = {0: [], 1: []}; hint = null; mend = 'auto'; spot = 0; pick = 'shot';
+    mode = document.body.dataset.mode = 'battle'; last = {0: [], 1: []}; hint = null; mend = data.mend || 'auto'; spot = 0; pick = 'shot';
     for (const box of ['score', 'counts', 'ownbox', 'logbox', 'armsbox']) $(box).hidden = false;
     for (const box of ['end', 'setupbox', 'skillbox', 'blank']) $(box).hidden = true;
     const it = S.game.play();
@@ -318,10 +318,9 @@
       if (done < data.log.length) value = data.log[done];
       else {
         if (!S.live) { S.live = true; panel(); }     // после восстановления панели заполняются сразу
-        if (q.side === BOT) { status(q); await pause(q.kind === 'repair' ? 0 : 260); value = botMove(q); }
+        if (q.side === BOT) { status(q); await pause(q.kind === 'repair' ? 0 : 260); if (id !== run) return; value = botMove(q); }
         else if (q.kind === 'repair') value = myRepair(q);
         else if (S.queue.length) value = S.queue.shift();                        // цель уже выбрана вместе с умением
-        else if (S.staff) { value = S.scout.decide(q); if (q.kind !== 'skill' && value) S.staff = false; }
         else value = await order(q);
         if (id !== run) return;            // начата другая партия
         data.log.push(value === undefined ? null : value); store();
@@ -345,7 +344,7 @@
   }
   function onEvent(e) {
     S.bot.observe(e); S.scout.observe(e);
-    if (e.type === 'turn') { S.stale[e.side] = true; S.staff = false; if (e.side === ME) S.lost = e.shotLost; if (e.shotLost) note(e.side, 'miss', 'мина: выстрел пропущен'); }
+    if (e.type === 'turn') { S.stale[e.side] = true; if (e.side === ME) S.lost = e.shotLost; if (e.shotLost) note(e.side, 'miss', 'мина: выстрел пропущен'); }
     if (e.type === 'recon') { if (e.side === ME) S.sectors.set(e.sector, e.found); note(e.side, e.found ? 'yes' : 'no', `${sector(e.sector)} разведка: ${e.found ? 'есть' : 'нет'}`); }
     if (e.type === 'shot') {
       if (S.stale[e.side]) { last[e.side] = []; S.stale[e.side] = false; }     // рамка держится до следующего огня этой стороны
@@ -388,7 +387,7 @@
     const c = cfg;
     if (q.kind === 'sector') return ['Разведка', `Укажите сектор. Осталось запросов: ${q.left}.`];
     if (q.kind === 'nuke') return ['Ядерный удар', 'Укажите сектор: он будет поражён целиком.'];
-    if (q.kind === 'salvo') return [`Залп: «${byId[q.ships[0]].name}»`, `Зона ${byId[q.ships[0]].skill === 'main_caliber' ? '5×5' : '3×3'}. Осталось выстрелов: ${q.ships.length}.`];
+    if (q.kind === 'salvo') return [`«${byId[q.ships[0]].name}»`, `Залп ${byId[q.ships[0]].skill === 'main_caliber' ? '5×5' : '3×3'}. Осталось выстрелов: ${q.ships.length}.`];
     if (q.kind === 'torpedo') return [`Торпеда: «${byId[q.ships[0]].name}»`, `${c.torpedo_length} клетка ${axis === 'row' ? 'по строке' : 'по столбцу'}.`];
     if (q.kind === 'last_word') return ['Последнее слово', 'Ваш брандер потоплен. Ответный выстрел 5×5.'];
     const m = S.scout.model, hits = []; for (let x = 0; x < N * N; x++) if (m.hit[m.at(x)]) hits.push(x);
@@ -400,6 +399,7 @@
     salvo: {kind: 'salvo', ships: S.game.guns(ME)}, torpedo: {kind: 'torpedo', ships: S.game.torpedoes(ME)}})[skill];
   function order(q) {
     pick = 'shot';
+    if (S.told !== S.game.ply) { S.told = S.game.ply; $('live').textContent = [ME, BOT].map(s => S.lines[s].filter(l => l[0] >= S.game.ply - 2).map(l => `${s === ME ? 'Вы' : 'Бот'}: ${l[2]}`).join('. ')).join('. '); }
     return new Promise(resolve => { ask = {q, resolve}; orders(); draw(); });
   }
   function choose(skill) {
@@ -415,12 +415,11 @@
     tools([
       ...(v && v.kind === 'torpedo' ? [[mouse ? 'Повернуть (R)' : 'Повернуть', () => { axis = axis === 'row' ? 'column' : 'row'; orders(); draw(); }]] : []),
       ...(v ? [['Карта штаба', () => { hint = hint ? null : S.scout.model.probabilities(); orders(); draw(); }, wide, !!hint]] : [['Закончить ход', () => answer(null), 'go wide']]),
-      ['Решить за меня', staff, wide || (v && v.kind === 'torpedo' ? 'wide' : '')],
-      ...(mouse || !v ? [] : [['Огонь ' + (isSector(v) ? sector(Sea.sectorOf(cursor, cfg)) : cell(cursor)), fire, 'go wide']])]);
+      ...(v ? [['Решить за меня', staff, wide || (mouse ? 'wide' : '')]] : []),
+      ...(mouse || !v ? [] : [['Огонь ' + (isSector(v) ? sector(Sea.sectorOf(cursor, cfg)) : cell(cursor)), fire, v.kind === 'torpedo' ? 'go' : 'go wide']])]);
   }
+  /* Штаб выбирает цель для того, что на экране; умения сам не тратит. */
   function staff() {
-    if (ask.q.kind !== 'skill') return answer(S.scout.decide(ask.q));
-    if (pick === 'shot') { S.staff = true; return answer(S.scout.decide(ask.q)); }
     const value = S.scout.decide(ask.v);
     value === null ? orders('Штаб советует приберечь торпеду: верной цели нет.') : send(value);
   }
@@ -434,7 +433,7 @@
     if (!ask || !ask.v) return;
     const q = ask.v, m = S.scout.model, p = m.at(cursor), s = Sea.sectorOf(cursor, cfg);
     if (q.kind === 'shot' && (m.water[p] || m.hit[p])) return orders(`${cell(cursor)}: здесь уже всё известно, выберите другую клетку.`);
-    if (q.kind === 'sector' && S.sectors.get(s) === false) return orders(`Сектор ${sector(s)} уже проверен: там пусто.`);
+    if (q.kind === 'sector' && S.sectors.has(s)) return orders(`Сектор ${sector(s)} уже разведан: ${S.sectors.get(s) ? 'есть' : 'нет'}.`);
     if (isSector(q)) return send(s);
     if (q.kind === 'salvo') return send({ship: q.ships[0], center: cursor});
     if (q.kind === 'torpedo') return send({ship: q.ships[0], center: cursor, axis});
@@ -463,16 +462,19 @@
   let queued = false;
   const later = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; draw(); }); } };
   $('main').addEventListener('pointermove', e => { if (e.pointerType === 'mouse') { const x = big(e); if (x !== cursor) { cursor = x; later(); } } });
-  $('main').addEventListener('click', e => { cursor = big(e); if (spot) { spot = 0; silhouettes(); } if (mouse || mode === 'setup') act(); else if (ask) orders(); draw(); });
-  $('lens').addEventListener('click', e => { cursor = fine(e); if (mouse && ask) fire(); else if (ask) orders(); draw(); });
+  $('main').addEventListener('click', e => { if (e.detail > 1 && mode === 'battle' && mouse) return; cursor = big(e); if (spot) { spot = 0; silhouettes(); } if (mouse || mode === 'setup') act(); else if (ask) orders(); draw(); });
+  $('lens').addEventListener('click', e => { if (e.detail > 1 && mode === 'battle' && mouse) return; cursor = fine(e); if (mouse && ask) fire(); else if (ask) orders(); draw(); });
   $('main').addEventListener('keydown', e => {
     const move = {ArrowUp: -N, ArrowDown: N, ArrowLeft: -1, ArrowRight: 1}[e.key];
     if (move) {
       const next = cursor + move * (e.shiftKey ? 5 : 1);
       if (next >= 0 && next < N * N && (Math.abs(move) > 1 || Math.floor(next / N) === Math.floor(cursor / N))) cursor = next;
-      e.preventDefault(); if (ask) orders(); draw();
-    } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); draw(); }
-    else if (e.key === 'Escape' && ask && pick !== 'shot') choose(pick);
+      $('live').textContent = `${cell(cursor)}. ${about(cursor)}`; e.preventDefault(); if (ask) orders(); draw();
+    } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) act(); draw(); }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'SELECT' || $('help').open) return;
+    if (e.key === 'Escape' && ask && ask.q.kind === 'skill' && pick !== 'shot') choose(pick);
     else if (/^[1-4]$/.test(e.key)) choose(Object.keys(SKILL)[e.key - 1]);
     else if (/^[rRкК]$/.test(e.key)) { if (held) { rotate++; setup(); } else if (ask && ask.v && ask.v.kind === 'torpedo') { axis = axis === 'row' ? 'column' : 'row'; orders(); draw(); } }
   });
@@ -504,5 +506,5 @@
   try { saved = JSON.parse(localStorage.getItem(KEY)); } catch { /* сохранения нет */ }
   document.fonts?.ready.then(repaint);
   shuffle(0);
-  if (saved && saved.log) battle(saved).catch(() => { run++; forget(); shuffle(0); });
+  if (saved && saved.log) { const id = run + 1; battle(saved).catch(() => { if (id === run) { run++; forget(); shuffle(0); } }); }
 }
