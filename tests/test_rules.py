@@ -48,6 +48,48 @@ def test_turn_order_and_schedule(match):
         assert actions == expected + ["normal"], turn
 
 
+def test_skill_can_be_held_and_recharges_from_use(match):
+    p = match.players[0]
+    p.hold = {"salvo"}
+    match.at(10)
+    match.play(6)  # свои ходы 10–12: залп готов, но придержан
+    assert "main_caliber" not in kinds(match)
+    p.hold = set()
+    match.play(22)  # свои ходы 13–23
+    turns, now = [], 0
+    for e in p.events:
+        if isinstance(e, TurnStarted) and e.side == 0:
+            now = e.own_turn
+        elif isinstance(e, ShotAnswered) and e.side == 0 and e.shot.kind == "main_caliber":
+            turns.append(now)
+    assert turns == [13, 23]
+
+
+def test_skills_go_in_any_order_before_the_shot(match):
+    order = ["salvo", "recon", None]
+    match.players[0].choose_skill = lambda ready: order.pop(0)
+    match.at(50)
+    match.play()
+    log = [e for e in match.players[0].events if isinstance(e, (ReconAnswered, ShotAnswered))]
+    assert [isinstance(e, ReconAnswered) for e in log] == [False] * 6 + [True] * 4 + [False]
+    assert log[-1].shot.kind == "normal" and match.game.ready_at[0]["nuke"] == 50
+
+
+def test_unready_skill_is_refused(match):
+    match.players[0].choose_skill = lambda ready: "nuke"
+    match.at(10)
+    with pytest.raises(RuleError):
+        match.play()
+
+
+def test_no_salvo_without_guns(match, fleet):
+    match.sink(0, *(s.id for skill in ("main_caliber", "caliber") for s in fleet.with_skill(skill)))
+    match.at(10)
+    assert match.game.ready_skills(0) == ()
+    match.play()
+    assert kinds(match) == ["normal"]
+
+
 def test_hit_gives_no_extra_turn(match):
     match.players[0].shots = [match.boards[1].placement[FORD][0]]
     match.play(2)
@@ -137,8 +179,7 @@ def test_nuke_hits_whole_sector_as_one_shot(match, cfg):
                  if c in first.shot.zone and match.fleet.by_id[sid].skill != "armor"}
     assert set(first.answer.hits) == in_sector and first.answer.sunk
     match.players[0].nukes = [90]
-    match.game.own_turns[0] = cfg.nuke_every - 1
-    match.game.ply = 0
+    match.at(2 * cfg.nuke_every)
     match.play()
     assert [e for e in match.players[0].seen(ShotAnswered, 0) if e.shot.kind == "nuke"][1].answer.mine
 
@@ -239,8 +280,11 @@ def test_mine_during_salvo_keeps_current_normal_shot(match):
 
 def test_salvo_goes_on_when_normal_shot_is_lost(match):
     match.players[0].shots = [9900]
+    match.players[0].hold = {"salvo"}
     match.at(19)
-    match.play(3)
+    match.play(2)
+    match.players[0].hold = set()
+    match.play()
     assert kinds(match) == ["normal", "main_caliber"] + ["caliber"] * 5
     assert len(match.players[0].seen(ReconAnswered, 0)) == 4
 
@@ -424,7 +468,7 @@ def test_nothing_happens_after_victory(match, cfg, ships_of_area, in_salvo):
     match.at(30)
     guns = len(match.game.records[0].alive("caliber")) + 1
     match.play()
-    assert len(kinds(match)) == (1 if in_salvo else guns + 1)
+    assert len(kinds(match)) == (1 if in_salvo else guns + 2)  # торпеда идёт до обычного выстрела
     assert len(match.players[0].seen(GameOver)) == 1
     assert isinstance(match.players[0].events[-1], GameOver)
 
@@ -476,5 +520,5 @@ def test_numbers_come_from_config(fleet, cfg, make_board):
     m.players[0].torpedoes = [(HUNLEY, 5050, ROW)]
     result = m.game.run()
     assert (result.reason, result.plies) == ("limit", 6)
-    assert kinds(m)[:2] == ["normal", "torpedo"]
+    assert kinds(m)[:2] == ["torpedo", "normal"]
     assert {e.own_turn for e in m.players[0].seen(TurnStarted, 0)} == {1, 2, 3}

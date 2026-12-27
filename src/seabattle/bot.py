@@ -612,6 +612,10 @@ class Bot:
         cell = int((sums + self._noise).argmax())
         return cell, float(sums.flat[cell])
 
+    def choose_skill(self, ready: tuple[str, ...]) -> str | None:
+        """Готовое применяет сразу: перезарядка идёт с применения, ожидание её теряет."""
+        return ready[0]
+
     def choose_sector(self) -> int:
         gain = self.model.recon_gain()
         if self.strategy.recon_cells:

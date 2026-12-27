@@ -1,59 +1,155 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><title>Морской бой 100×100</title>
-<meta name="claude:search" content="Игра «Морской бой» на поле 100×100 против обученного бота. Игрок расставляет 40 исторических кораблей, ведёт разведку, стреляет, даёт залпы, пускает торпеды и наносит ядерный удар по сектору. Оформлено как морская карта, партия сохраняется в браузере. Battleship, naval strategy game.">
+<meta name="claude:search" content="Игра «Морской бой» на поле 100×100 против обученного бота. Игрок расставляет 40 исторических кораблей, ведёт разведку, стреляет, даёт залпы, пускает торпеды и наносит ядерный удар по сектору. Оформлено как штабной планшет военной игры: плоские поля, условные знаки, отсчёты. Партия сохраняется в браузере. Battleship, wargame, naval strategy game.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Old+Standard+TT:wght@400;700&family=PT+Sans:wght@400;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Semi+Condensed:wght@400..700&display=swap">
 <style>
-:root{color-scheme:light dark;--sea:light-dark(#a8d5e3,#123c49);--deep:light-dark(#d9eef4,#0d2c36);--paper:light-dark(#f7ecc9,#2b2716);--ink:light-dark(#17262b,#ecf3f2);--soft:light-dark(#3f565d,#a9c2c7);--line:light-dark(#6fa9bb,#2d6675);--hit:light-dark(#c2127a,#ff63b4);--hull:light-dark(#6d98a5,#4a8798);--sunk:light-dark(#22383f,#d8e6e4);--miss:light-dark(#4f8596,#5f9fb0);--btn:light-dark(#17262b,#ecf3f2);--btnink:light-dark(#fff,#0d2c36)}
+/* Синий – своё, красный – чужое, жёлтый – разведано «есть». Непроверенное море закрашено, проверенное сливается с фоном. */
+:root{color-scheme:light dark;
+--bg:light-dark(#eef0ec,#14191b);--field:light-dark(#bfcbca,#38464c);--seen:light-dark(#e3e8e4,#1f282b);
+--grid:light-dark(#b0bebd,#445359);--sector:light-dark(#8c9d9c,#5a6a70);--ink:light-dark(#12181a,#eef2f1);--soft:light-dark(#47545a,#b0bdc1);
+--friend:light-dark(#14508f,#83bdf2);--friendtint:light-dark(#c9dbeb,#28455e);--onfriend:light-dark(#fff,#0d1a26);
+--hostile:light-dark(#b92a17,#ff8573);--hostiletint:light-dark(#efcfc7,#523330);
+--unknown:light-dark(#7d5b00,#e8c84e);--unknowntint:light-dark(#f0d772,#5e5527);--heat:light-dark(#c98f00,#e8c84e);
+--gap:18px;--axis:22px;--lens:clamp(150px,calc(100dvh - 548px),100%);
+--board:min(calc(100dvh - 156px),calc(100vw - 612px - var(--axis)))}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--sea);color:var(--ink);font:16px/1.5 "PT Sans",system-ui,sans-serif;overflow-x:clip}
-h1,h2,h3{font-family:"Old Standard TT",Georgia,serif;line-height:1.1;margin:0;text-wrap:balance}
-h1{font-size:clamp(28px,4vw,40px)}h2{font-size:22px}p{margin:0}
-main{max-width:1240px;margin:auto;padding:16px max(2vw,16px) 40px}
-.top{display:flex;flex-wrap:wrap;gap:6px 28px;align-items:baseline;justify-content:space-between;margin-bottom:12px}
-.grid{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(0,1fr);gap:16px 20px;align-items:start}
-canvas{display:block;width:100%;aspect-ratio:1;background:var(--deep);border:2px solid var(--ink);touch-action:manipulation}
-#main{cursor:crosshair}
-.order{background:var(--paper);border:2px solid var(--ink);border-bottom:0;padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;min-height:68px}
-.order p{flex:1 1 230px}.order b{font:700 21px/1.15 "Old Standard TT",Georgia,serif;display:block}
-button,select{font:700 16px/1.1 "PT Sans",sans-serif;min-height:44px;padding:6px 14px;border:2px solid var(--ink);background:transparent;color:var(--ink);border-radius:0;cursor:pointer}
-select{background:var(--paper)}button.go{background:var(--btn);color:var(--btnink)}button[aria-pressed=true]{background:var(--hit);border-color:var(--hit);color:light-dark(#fff,#2b0418)}
-button:disabled{opacity:.45;cursor:default}:focus-visible{outline:3px solid var(--hit);outline-offset:2px}
-label{display:flex;gap:8px;align-items:center;min-height:44px}label input{width:20px;height:20px;accent-color:var(--hit)}
-.score{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 10px;align-items:center;font-variant-numeric:tabular-nums}
-.score i{height:10px;background:var(--deep);display:block}.score i u{display:block;height:100%;background:var(--hit);width:0}.score i u.b{background:var(--sunk)}
-.side{display:grid;gap:14px}.below{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px 20px;margin-top:16px}#repair{margin-top:8px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-#log{margin:0;padding:0;list-style:none;height:190px;overflow-y:auto;background:var(--paper);padding:8px 12px;font-size:15px;line-height:1.4}
-#log li{padding:3px 0;border-bottom:1px solid var(--line)}#log .me{font-weight:700}
-.fleet{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:14px;margin:4px 0 0;padding:0;list-style:none}.fleet .x{text-decoration:line-through;color:var(--soft)}
-details{background:var(--paper);padding:10px 14px}summary{cursor:pointer;font-weight:700;min-height:28px}details ul{margin:8px 0 0;padding-left:20px}details li{margin:4px 0}
-.key{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:14px;margin-top:8px}.key i{display:inline-block;width:13px;height:13px;margin-right:6px;border:1px solid var(--ink);vertical-align:-2px}
-#end{background:var(--paper);border:2px solid var(--ink);padding:16px 18px;margin-bottom:14px}#end p{margin-top:6px;max-width:75ch}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.25 "Sofia Sans Semi Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-x:clip}
+h1,h2,p,ul{margin:0;padding:0}h1,h2,b,strong{font-weight:700}ul{list-style:none}
+main{max-width:1560px;margin:auto;padding:10px 16px}
 [hidden]{display:none!important}
-@media(max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}.order{position:sticky;top:0;z-index:2}.own{max-width:420px}}
-@media(max-width:600px){button,select{padding:6px 10px;font-size:15px}.order b{font-size:19px}}
-</style></head><body>
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.bar,.deck{display:grid;grid-template-columns:minmax(264px,1fr) calc(var(--board) + var(--axis)) minmax(264px,1fr);gap:var(--gap)}
+.bar{align-items:center;min-height:44px;margin-bottom:8px}
+h1{font-size:20px;line-height:1.1}#ply{font-size:15px;color:var(--soft)}
+.menu{display:flex;gap:8px;justify-content:flex-end;position:relative}
+
+/* счёт: обе стороны идут к середине, где порог победы */
+.score{display:grid;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr) auto;gap:10px;align-items:center;padding-left:var(--axis);font-size:15px;color:var(--soft);white-space:nowrap}
+.score b{font-size:32px;line-height:1;vertical-align:-4px;margin:0 5px}
+.score i{display:flex;height:18px;background:var(--field)}.score u{display:block;height:100%;width:0;background:var(--friend)}
+.score i+span+i{justify-content:flex-end}.score i+span+i u{background:var(--hostile)}
+#un{color:var(--friend);margin-left:4px}#bn{color:var(--hostile);margin-right:4px}
+
+/* приказ: номер хода, сторона, что делать. Высота постоянная, поле не сдвигается */
+.order{display:grid;grid-template-columns:64px minmax(0,1fr);gap:12px;height:88px}
+#token{align-self:start;height:64px;display:flex;flex-direction:column;justify-content:center;text-align:center;background:var(--c,var(--friend));color:var(--onfriend);font-size:15px;line-height:1}
+#token b{font-size:28px;line-height:1}[data-mode=setup] #token,[data-mode=over] #token{font-size:14px}#token.foe{--c:var(--hostile)}
+#order{line-height:1.2;color:var(--soft)}#order b{display:block;font-size:21px;line-height:1.1;margin-bottom:3px;color:var(--ink)}#order.warn{color:var(--ink);font-weight:700}
+.order.special{background:var(--friend);--c:transparent}.order.special #order,.order.special #order b{color:var(--onfriend)}.order.special #order{padding:8px 8px 0 0}.order.special #token{align-self:center}
+#tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:44px;gap:8px;margin-top:8px;height:96px}
+#tools button.wide{grid-column:1/-1}[data-mode=setup] #tools{height:44px}
+
+button,select,summary{font-family:inherit;font-size:16px;font-weight:600;line-height:1.1;min-height:44px;padding:4px 12px;border:1.5px solid var(--soft);background:transparent;color:var(--ink);border-radius:0;cursor:pointer}
+select{background:var(--bg)}button:hover,summary:hover{border-color:var(--ink)}
+button.go,button[aria-pressed=true]{background:var(--friend);border-color:var(--friend);color:var(--onfriend)}
+button{transition:opacity .15s}button[aria-disabled=true]{cursor:default;opacity:.55;transition-delay:.5s}
+:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+summary{list-style:none;display:flex;align-items:center}summary::-webkit-details-marker{display:none}
+details[open] summary{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+#rules{position:absolute;z-index:5;right:0;top:52px;width:min(440px,calc(100vw - 32px));background:var(--bg);border:1.5px solid var(--ink);padding:14px 16px}
+#rules li+li{margin-top:7px}
+
+.col{display:flex;flex-direction:column;gap:12px}
+h2{font-size:17px;line-height:1.2;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+h2 span{font-weight:400;font-size:15px;color:var(--soft)}
+.note{font-size:15px;line-height:1.2;color:var(--soft)}
+
+/* поле с координатами по краям; метка на оси – место прицела */
+.plot{display:grid;grid-template:18px auto/var(--axis) minmax(0,1fr);font-size:13px;line-height:18px;color:var(--soft)}
+.plot canvas{grid-area:2/2;display:block;width:100%;aspect-ratio:1;background:var(--field);touch-action:manipulation}
+.ax{position:relative}.ax.x{grid-area:1/2}.ax.y{grid-area:2/1}
+.ax span,.ax b{position:absolute;white-space:nowrap}
+.ax.x span{transform:translateX(-50%)}.ax.y span{right:4px;transform:translateY(-50%)}
+.ax b{background:var(--ink);color:var(--bg);padding:0 3px}.ax.x b{transform:translateX(-50%)}.ax.y b{right:1px;transform:translateY(-50%)}
+#main{cursor:crosshair}#lensbox .plot{width:var(--lens)}#info{margin-top:4px;height:36px}
+.key{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:15px;line-height:20px;color:var(--soft);margin:6px 0 0 var(--axis);min-height:42px}
+.key span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.key b{color:var(--ink);font-weight:600}
+.key svg,.log svg{width:15px;height:15px;flex:none}
+
+/* умения: полоса снизу – заряд */
+#counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#counts button{position:relative;display:flex;justify-content:space-between;align-items:center;gap:4px;height:52px;padding:0 9px 4px;text-align:left;border-color:var(--sector);opacity:1}
+#counts b{display:block;font-size:17px;line-height:1.1}#counts small{font-size:14px;font-weight:400;color:var(--soft);white-space:nowrap}#counts em{font-style:normal;font-size:14px;align-self:flex-start;margin-top:7px}
+#counts u{position:absolute;left:0;bottom:0;height:4px;background:var(--sector)}
+#counts .ready{border-color:var(--friend)}#counts .ready u{background:var(--friend)}#counts .ready em{color:var(--friend)}
+#counts [aria-pressed=true]{background:var(--friend)}#counts [aria-pressed=true] *{color:var(--onfriend)}#counts [aria-pressed=true] u{background:var(--onfriend)}
+#counts .ready[aria-pressed=true] em{color:var(--onfriend)}#counts i{font-style:normal}
+#counts .none b{color:var(--soft);font-weight:400}
+.arms{width:100%;border-collapse:collapse}
+.arms td{height:27px;padding:0;border-top:1px solid var(--sector)}.arms td+td{text-align:right}.arms .off td{color:var(--soft)}
+.arms tr:last-child td{height:44px}#skills tr td{height:27px}.arms select{border:0;font-weight:600;padding:0;text-align:right}
+.setup{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:6px}.setup button{padding:4px 6px}.setup :first-child,.setup select{grid-column:1/-1}
+#end p{margin-top:6px}#end h2{font-size:21px;display:block}
+
+/* флот бота силуэтами в одном масштабе: живые, затем потопленные */
+#fleetbox ul{display:flex;flex-wrap:wrap;gap:4px 5px;align-items:flex-end;margin-top:6px}
+#fleets{min-height:112px;--c:var(--hostile)}[data-mode=setup] #fleets{--c:var(--friend)}
+#fleets li{line-height:0}#fleets svg{display:block;overflow:visible;fill:var(--c);stroke:none}
+#lost svg{fill:none;stroke:var(--soft)}#lost .solid{display:none}#fleets .cut{fill:none}#fleet .cut,#fleet .hull{display:none}
+.logs{flex:1 1 0;min-height:150px;contain:size;display:grid;grid-template-rows:1fr 1fr;gap:10px}
+.logs>div{display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
+.log{overflow-y:auto;margin-top:3px;font-size:15px;line-height:20px;height:100%;height:round(down,100%,20px)}
+.log li{display:grid;grid-template-columns:26px 15px minmax(0,1fr);gap:6px;color:var(--ink)}.log li>span{color:var(--soft)}.log svg{margin-top:2px}
+.log:focus-visible{outline-offset:-3px}#ship{min-height:36px}.log .new{font-weight:600}
+
+@media(max-width:1199px){
+:root{--lens:min(100%,260px);--board:min(calc(100dvh - 156px),calc(100vw - 32px - 282px - var(--axis)))}
+.bar,.deck{grid-template-columns:264px minmax(0,1fr)}.bar{grid-template-columns:auto minmax(0,1fr) auto}.score{padding:0}.mid{width:calc(var(--board) + var(--axis))}
+.score small{display:none}
+.info{grid-column:1/-1;display:grid;grid-template-columns:264px minmax(0,1fr)}.logs{grid-column:1/-1;contain:none;grid-template:200px/1fr 1fr}[data-mode=setup] .info{grid-template-columns:1fr 1fr}}
+.score small{font-size:inherit}
+@media(max-width:899px){
+:root{--gap:14px;--axis:20px;--board:min(calc(100vw - 32px - var(--axis)),calc(100dvh - 326px))}
+.bar{grid-template-columns:minmax(0,1fr) auto;gap:8px 12px}.score{grid-column:1/-1;grid-row:2}.menu{grid-column:2;grid-row:1}
+.deck{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}.col,.info{display:contents}
+.deck>*,.col>*{order:9}#orderbox{order:1;grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px}#tools{margin:0}
+.order{height:88px}#end{order:0;grid-column:1/-1}.mid{order:2;grid-column:1/-1;justify-self:center}#counts{order:1;grid-column:1/-1;grid-template-columns:repeat(4,minmax(0,1fr))}#setupbox{order:3}
+#lensbox{order:4}#ownbox{order:5}#fleetbox{order:6}#armsbox{order:7}#skillbox{order:7}.logs{order:8;height:210px}
+#lensbox .plot{width:100%}}
+@media(max-width:699px){
+:root{--gap:10px;--board:calc(100vw - 24px - var(--axis))}
+main{padding:6px 12px 80px}h1{font-size:17px}#ply{font-size:14px}.score{gap:7px}.score b{font-size:24px;vertical-align:-2px;margin:0 3px}.score i{height:12px}
+.deck{grid-template-columns:minmax(0,1fr);gap:10px}#orderbox{display:block}.order{height:68px;gap:10px}#order b{font-size:19px;margin:0}#order{font-size:15px}.order.special #order{padding-top:4px}
+.deck>*,.col>*{grid-column:1/-1}#counts{gap:6px}#counts button{height:46px;padding:0 6px 4px}#counts b{font-size:16px}#counts em,#counts i{position:absolute;clip-path:inset(50%)}.key{gap:0 12px;font-size:14px;margin-left:0}.logs{height:auto;grid-template:130px 130px/1fr}
+[data-mode=battle] #tools{position:fixed;z-index:4;left:0;right:0;bottom:0;height:auto;padding:8px 12px;background:var(--bg);border-top:1px solid var(--sector);display:flex;flex-wrap:wrap}
+[data-mode=battle] #tools button{flex:1 1 auto;padding:4px 8px;font-size:15px;min-height:44px}
+#fleetbox ul{gap:7px}[data-mode=setup] #tools{margin-top:4px}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style></head><body data-mode="setup">
 <main>
-<div class="top"><h1>Морской бой 100×100</h1><div class="row"><button id="fresh">Новая партия</button></div></div>
-<section id="end" hidden></section>
-<div class="grid">
-<div>
-  <div class="order"><p id="order" aria-live="polite"></p><div class="row" id="tools"></div></div>
-  <canvas id="main" tabindex="0" role="application" aria-label="Поле 100 на 100. Стрелки двигают прицел, Enter стреляет."></canvas>
-  <p class="key" id="key"></p>
-  <div class="below">
-    <div id="logbox" hidden><h2>Журнал</h2><ul id="log" style="margin-top:6px"></ul></div>
-    <div id="fleetbox" hidden><h2>Флот бота</h2><ul class="fleet" id="fleet"></ul></div>
-  </div>
+<header class="bar">
+  <div><h1>Морской бой 100×100</h1><p id="ply"></p></div>
+  <div class="score" id="score" hidden><span>Вы<b id="un"></b><small id="ul"></small></span><i><u id="ub"></u></i><span id="goal"></span><i><u id="bb"></u></i><span><small id="bl"></small><b id="bn"></b>Бот</span></div>
+  <span id="blank"></span>
+  <div class="menu"><details id="help"><summary>Правила</summary><ul id="rules"></ul></details><button id="fresh">Новая партия</button></div>
+</header>
+<div class="deck">
+<div class="col act">
+  <section id="end" hidden></section>
+  <section id="orderbox"><div class="order" id="orderline"><p id="token"></p><p id="order" aria-live="polite"></p></div><div id="tools"></div></section>
+  <div id="counts" role="group" aria-label="Умения" hidden></div>
+  <section id="setupbox"><h2>Готовые расстановки</h2><div class="setup" id="presets"></div>
+    <div class="setup"><select id="level" aria-label="Сила бота"><option value="strong">Соперник: обученный бот</option><option value="easy">Соперник: бот послабее</option></select></div></section>
+  <section id="lensbox"><h2>Прицел <span id="at"></span></h2>
+    <div class="plot"><div class="ax x" aria-hidden="true"></div><div class="ax y" aria-hidden="true"></div><canvas id="lens" aria-label="Увеличенный участок поля"></canvas></div>
+    <p class="note" id="info"></p></section>
+  <section id="armsbox" hidden><table class="arms" id="arms"></table></section>
 </div>
-<div class="side">
-  <div class="score" id="score" hidden><span>Вы</span><i><u id="ub"></u></i><b id="un"></b><span>Бот</span><i><u class="b" id="bb"></u></i><b id="bn"></b></div>
-  <div><h2>Прицел</h2><canvas id="lens" style="margin-top:6px" aria-label="Увеличенный участок поля"></canvas></div>
-  <div class="own" id="ownbox" hidden><h2>Ваш флот</h2><canvas id="own" style="margin-top:6px" role="img" aria-label="Ваше поле"></canvas>
-    <div class="row"><label><input type="checkbox" id="auto" checked>Ремонт автоматически</label><button id="repair">Ремонт при ударе</button></div></div>
-  <details><summary>Правила кратко</summary><ul id="rules"></ul></details>
-</div></div>
+<div class="mid">
+  <div class="plot"><div class="ax x" aria-hidden="true"></div><div class="ax y" aria-hidden="true"></div><canvas id="main" tabindex="0" role="application" aria-label="Поле 100 на 100. Стрелки двигают прицел, Enter стреляет."></canvas></div>
+  <p class="key" id="key"></p>
+</div>
+<div class="col info">
+  <section id="ownbox" hidden><h2>Ваш флот <span id="ownleft"></span></h2>
+    <div class="plot"><div class="ax x" aria-hidden="true"></div><div class="ax y" aria-hidden="true"></div><canvas id="own" role="img" aria-label="Ваше поле"></canvas></div></section>
+  <section id="fleetbox"><h2><strong id="fleethead"></strong> <span id="fleetleft"></span></h2><div id="fleets"><ul id="fleet"></ul><ul id="lost"></ul></div><p class="note" id="ship" style="margin-top:6px"></p></section>
+  <section id="skillbox"><h2>Что умеет флот</h2><table class="arms" id="skills" style="margin-top:5px"></table></section>
+  <section class="logs" id="logbox" hidden><div><h2>Ваши выстрелы</h2><ul class="log" id="log0" tabindex="0" aria-label="Ваши выстрелы"></ul></div><div><h2>Выстрелы бота</h2><ul class="log" id="log1" tabindex="0" aria-label="Выстрелы бота"></ul></div></section>
+</div>
+</div>
+<p class="vh" id="live" role="status"></p>
 </main>
 <script>/*ENGINE*/</script>
 <script>/*BOT*/</script>

@@ -13,6 +13,9 @@ from typing import Protocol
 from .board import Answer, RuleError, check_repair_count, sector_cells, shot_zone
 from .fleet import Config, Fleet
 
+# Умения игрока. В этом же порядке их применяет тот, кому всё равно, с чего начать.
+SKILLS = ("recon", "nuke", "salvo", "torpedo")
+
 
 # --- события: всё, что объявляется вслух -----------------------------------
 
@@ -85,6 +88,7 @@ class Player(Protocol):
     """Решения участника. Все сведения о противнике приходят в observe."""
 
     def observe(self, event: Event) -> None: ...
+    def choose_skill(self, ready: tuple[str, ...]) -> str | None: ...
     def choose_sector(self) -> int: ...
     def choose_nuke(self) -> int: ...
     def choose_salvo(self, ship_ids: tuple[int, ...]) -> tuple[int, int]: ...
@@ -137,6 +141,9 @@ class Game:
         self.own_turns = [0, 0]
         self.ply = 0
         self._shot_lost = [False, False]
+        first = {"recon": cfg.recon_every, "nuke": cfg.nuke_every,
+                 "salvo": cfg.salvo_every, "torpedo": cfg.torpedo_from_turn}
+        self.ready_at = (dict(first), dict(first))  # с какого своего хода умение готово
         self.result: GameOver | None = None
 
     def run(self) -> GameOver:
@@ -149,7 +156,6 @@ class Game:
     def play_turn(self) -> None:
         if self.result is not None:
             raise RuleError("партия окончена")
-        cfg = self.cfg
         side = self.ply % 2
         self.ply += 1
         self.own_turns[side] += 1
@@ -157,18 +163,41 @@ class Game:
         shot_lost, self._shot_lost[side] = self._shot_lost[side], False
         self._emit(TurnStarted(side, turn, self.ply, shot_lost))
 
-        if turn % cfg.recon_every == 0:
-            self._recon(side)
-        if turn % cfg.nuke_every == 0:
-            self._nuke(side)
-        if turn % cfg.salvo_every == 0:
-            self._salvo(side)
+        while self.result is None and (ready := self.ready_skills(side)):
+            skill = self._players[side].choose_skill(ready)
+            if skill is None:
+                break
+            if skill not in ready:
+                raise RuleError("это умение сейчас не готово")
+            self._use(side, skill)
         if self.result is None and not shot_lost:
             self._shoot(side, "normal", self._players[side].choose_shot())
-        if self.result is None and turn >= cfg.torpedo_from_turn:
-            self._torpedo(side)
-        if self.result is None and self.ply >= cfg.max_plies:
+        if self.result is None and self.ply >= self.cfg.max_plies:
             self._finish("limit")
+
+    def ready_skills(self, side: int) -> tuple[str, ...]:
+        """Умения, которые сторона может применить в этом своём ходу."""
+        able = {"recon": True, "nuke": True, "salvo": bool(self._guns(side)),
+                "torpedo": bool(self._torpedoes(side))}
+        return tuple(s for s in SKILLS
+                     if able[s] and self.own_turns[side] >= self.ready_at[side][s])
+
+    def _use(self, side: int, skill: str) -> None:
+        """Применяет умение. Перезарядка идёт с этого хода."""
+        cfg, turn = self.cfg, self.own_turns[side]
+        self.ready_at[side][skill] = turn + {
+            "recon": cfg.recon_every, "nuke": cfg.nuke_every,
+            "salvo": cfg.salvo_every, "torpedo": 1}[skill]
+        {"recon": self._recon, "nuke": self._nuke,
+         "salvo": self._salvo, "torpedo": self._torpedo}[skill](side)
+
+    def _guns(self, side: int) -> tuple[int, ...]:
+        own = self.records[side]
+        return own.alive("main_caliber") + own.alive("caliber")
+
+    def _torpedoes(self, side: int) -> tuple[int, ...]:
+        own = self.records[side]
+        return tuple(sid for sid in own.alive("torpedo") if sid not in own.torpedoes_used)
 
     def _recon(self, side: int) -> None:
         for _ in range(1 + len(self.records[side].alive("aviation"))):
@@ -188,11 +217,7 @@ class Game:
     def _salvo(self, side: int) -> None:
         fired: set[int] = set()
         while self.result is None:
-            own = self.records[side]
-            ready = tuple(
-                sid for sid in own.alive("main_caliber") + own.alive("caliber")
-                if sid not in fired
-            )
+            ready = tuple(sid for sid in self._guns(side) if sid not in fired)
             if not ready:
                 return
             ship_id, center = self._players[side].choose_salvo(ready)
@@ -202,17 +227,14 @@ class Game:
             self._shoot(side, self.fleet.by_id[ship_id].skill, center, ship_id=ship_id)
 
     def _torpedo(self, side: int) -> None:
-        own = self.records[side]
-        ready = tuple(sid for sid in own.alive("torpedo") if sid not in own.torpedoes_used)
-        if not ready:
-            return
+        ready = self._torpedoes(side)
         choice = self._players[side].choose_torpedo(ready)
         if choice is None:
             return
         ship_id, center, axis = choice
         if ship_id not in ready:
             raise RuleError("у этого корабля нет торпеды")
-        own.torpedoes_used.add(ship_id)
+        self.records[side].torpedoes_used.add(ship_id)
         self._shoot(side, "torpedo", center, axis, ship_id)
 
     # --- выстрел и его последствия -----------------------------------------

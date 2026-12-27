@@ -343,6 +343,7 @@
     }
     decide(q) {
       const m = this.model, s = this.strategy;
+      if (q.kind === 'skill') return q.ready[0];   // ожидание теряет перезарядку
       if (q.kind === 'sector') {
         const gain = m.reconGain();
         return this.bestSector(s.recon_cells ? gain.map((v, i) => v * Math.exp(s.recon_cells * Math.log(m.promise[i] + 0.1))) : gain);

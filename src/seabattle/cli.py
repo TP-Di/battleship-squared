@@ -37,12 +37,13 @@ from .rules import (
     ShotFired, TurnStarted,
 )
 
-SAVE_FORMAT = 1
+SAVE_FORMAT = 2
 DEFAULT_SAVE = "seabattle_save.json"
 KIND_NAMES = {
     "normal": "обычный выстрел", "caliber": "залп", "main_caliber": "залп главным калибром",
     "nuke": "ядерный удар", "torpedo": "торпеда", "last_word": "последнее слово брандера",
 }
+SKILL_NAMES = {"recon": "разведка", "nuke": "удар", "salvo": "залп", "torpedo": "торпеда"}
 AXES = {"стр": ROW, "строка": ROW, "стл": COLUMN, "столбец": COLUMN}
 AXIS_NAMES = {ROW: "по строке", COLUMN: "по столбцу"}
 
@@ -59,7 +60,11 @@ HELP = """
 Пример: 47-13 47-14 п16 м
 Ответ на разведку: есть / нет.
 Свои выстрелы: 47-13. В залпе можно указать корабль: 25 47-13.
-Торпеда: 47-13 стр (по строке) или 47-13 стл (по столбцу); Enter – не стрелять.
+Умения: разведка, залп, удар, торпеда. Готовое применяют в начале своего хода по
+желанию, хватает первых букв; Enter – сразу обычный выстрел. Перезарядка идёт с
+применения.
+Торпеда: 47-13 стр (по строке) или 47-13 стл (по столбцу); Enter – отложить
+до следующего хода.
 
 Команды в любой момент:
   счёт     потопленная площадь и живые корабли
@@ -206,6 +211,9 @@ class LoggedBot:
     def observe(self, event: Event) -> None:
         self._bot.observe(event)
 
+    def choose_skill(self, ready):
+        return self._session.bot("skill", lambda: self._bot.choose_skill(ready))
+
     def choose_sector(self):
         return self._session.bot("sector", self._bot.choose_sector)
 
@@ -236,6 +244,7 @@ class HumanPlayer:
     def __init__(self, session: Session, fleet: Fleet, cfg: Config, side: int) -> None:
         self._session, self._fleet, self._cfg, self._side = session, fleet, cfg, side
         self.pending_repair: tuple[int, ...] | None = None
+        self._shot_lost = False
 
     def _cells(self, cells) -> str:
         return " ".join(format_cell(x, self._cfg) for x in cells)
@@ -245,6 +254,8 @@ class HumanPlayer:
         if isinstance(event, TurnStarted):
             who = "ВАШ ХОД" if mine else "ХОД БОТА"
             say(f"\n=== Ход {event.ply} из {self._cfg.max_plies}. {who} № {event.own_turn} ===")
+            if mine:
+                self._shot_lost = event.shot_lost
             if event.shot_lost:
                 say("Обычный выстрел в этом ходу потерян: прежде была накрыта мина.")
         elif isinstance(event, ReconAnswered) and mine:
@@ -286,6 +297,20 @@ class HumanPlayer:
 
     def _cell(self, text: str) -> int:
         return parse_cell(text, self._cfg)
+
+    def choose_skill(self, ready: tuple[str, ...]) -> str | None:
+        def parse(text: str) -> str | None:
+            if text in ("", "нет", "-"):
+                return None
+            found = [s for s in ready if SKILL_NAMES[s].startswith(text)]
+            if len(found) != 1:
+                raise RuleError("сейчас готовы: " + ", ".join(SKILL_NAMES[s] for s in ready))
+            return found[0]
+
+        skip = "закончить ход" if self._shot_lost else "обычный выстрел"
+        return self._session.human(
+            "skill", f"Готовы умения: {', '.join(SKILL_NAMES[s] for s in ready)}. "
+            f"Какое применить? Enter – {skip}:", parse)
 
     def choose_sector(self) -> int:
         return self._session.human(
@@ -344,7 +369,7 @@ class HumanPlayer:
             return ship_id, self._cell(words[0]), AXES[words[1]]
 
         ready = ", ".join(self._name(x) for x in ship_ids)
-        return self._session.human("torpedo", f"Торпеда ({ready}); Enter – не стрелять:", parse)
+        return self._session.human("torpedo", f"Торпеда ({ready}); Enter – отложить до следующего хода:", parse)
 
     def choose_repair(self) -> tuple[int, ...] | None:
         cells, self.pending_repair = self.pending_repair, None

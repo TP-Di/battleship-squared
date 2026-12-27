@@ -43,9 +43,13 @@ class Scripted:
         self.shots, self.salvo, self.sectors, self.nukes = [], [], [], []
         self.torpedoes, self.last_words, self.repairs = [], [], []
         self.events, self.salvo_offers = [], []
+        self.hold = set()  # умения, которые участник приберегает
 
     def observe(self, event):
         self.events.append(event)
+
+    def choose_skill(self, ready):
+        return next((s for s in ready if s not in self.hold), None)
 
     def choose_sector(self):
         return self.sectors.pop(0) if self.sectors else 99

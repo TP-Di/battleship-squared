@@ -284,7 +284,7 @@ LOG_COLUMNS = (          # заголовок, ширина в мм
 
 
 def make_log(path: Path, cfg: Config) -> None:
-    """Журнал своих ходов; выделены ходы разведки и общего залпа."""
+    """Журнал своих ходов. Умения применяют когда угодно, поэтому строки одинаковы."""
     c = _canvas(path, "Морской бой 100×100. Журнал боя")
     own_turns = cfg.max_plies // 2
     total = sum(w for _, w in LOG_COLUMNS) * mm
@@ -301,30 +301,24 @@ def make_log(path: Path, cfg: Config) -> None:
                           f"Свои ходы {first}–{last}. Лист {page + 1} из {pages}")
         c.setFont(FONT, 8)
         c.drawString(x0, PAGE_H - 18.5 * mm,
-                     f"Общий залп – каждый {cfg.salvo_every}-й ход, разведка – каждый "
-                     f"{cfg.recon_every}-й; ЯУ – ядерный удар, каждый {cfg.nuke_every}-й. "
-                     f"Победа: {cfg.victory_area} кл. из {cfg.fleet_area}.")
+                     f"Перезарядка: залп {cfg.salvo_every} ходов, разведка {cfg.recon_every}, ядерный "
+                     f"удар (ЯУ) {cfg.nuke_every}. Залп можно дописывать в строках ниже. "
+                     f"Победа: {cfg.victory_area} кл.")
         c.drawString(x0, PAGE_H - 23 * mm,
                      "Итог – потопленная площадь противника нарастающим счётом. "
-                     "Примечания: мина, ответ брандера, ремонт.")
+                     "Примечания: ЯУ, мина, ответ брандера, ремонт.")
         lines = [top - head]
         for turn in range(first, last + 1):
-            # В строку залпа входят до шести выстрелов, поэтому она выше.
-            row_h = (14.5 if turn % cfg.salvo_every == 0 else 8) * mm
+            row_h = 8.6 * mm
             y = lines[-1] - row_h
             lines.append(y)
-            events = (turn % cfg.salvo_every == 0) + (turn % cfg.recon_every == 0)
-            shade = (None, 0.94, 0.84)[events]
-            if shade:
-                c.setFillGray(shade)
+            tenth = turn % 10 == 0  # выделение только для счёта
+            if tenth:
+                c.setFillGray(0.94)
                 c.rect(x0, y, total, row_h, fill=1, stroke=0)
                 c.setFillGray(0)
-            c.setFont(BOLD if shade else FONT, 9)
-            middle = x0 + LOG_COLUMNS[0][1] * mm / 2
-            nuke = turn % cfg.nuke_every == 0
-            c.drawCentredString(middle, y + row_h / 2 - 3 + (6 if nuke else 0), str(turn))
-            if nuke:
-                c.drawCentredString(middle, y + row_h / 2 - 9, "ЯУ")
+            c.setFont(BOLD if tenth else FONT, 9)
+            c.drawCentredString(x0 + LOG_COLUMNS[0][1] * mm / 2, y + row_h / 2 - 3, str(turn))
         c.setLineWidth(0.4)
         for y in (top, *lines):
             c.line(x0, y, x0 + total, y)
@@ -339,7 +333,9 @@ def make_log(path: Path, cfg: Config) -> None:
             x += width * mm
         c.line(x, bottom, x, top)
         c.setFont(FONT, 9)
-        c.drawString(x0, bottom - 8 * mm, "Итог листа: потоплено ________ кл.; "
+        c.drawString(x0, bottom - 8 * mm, "Снова готово на ходу: залп ________, "
+                     "разведка ________, ЯУ ________, торпед осталось ________")
+        c.drawString(x0, bottom - 16 * mm, "Итог листа: потоплено ________ кл.; "
                      "поражено клеток противника ________; потеряно своих ________ кл.")
         c.showPage()
     c.save()
