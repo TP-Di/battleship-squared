@@ -610,6 +610,8 @@
     Object.assign(net, {link: null, stage: 'idle', note, code: '', mine: null, theirs: null, alien: false, tail: false, synced: false});
   }
   function connect() {
+    const typed = $('ip').value, ip = SeaNet.address(typed);
+    if (typed.trim() && !ip) throw new Error('IP-адрес записан неверно. Пример: 192.168.43.1');
     unlink();
     const link = net.link = new SeaNet.Link(VERSION, {
       open: () => {
@@ -622,7 +624,7 @@
       lost: () => {
         if (link !== net.link) return;
         unlink(mode === 'setup' ? 'Связь прервалась. Соединитесь заново.' : ''); mode === 'setup' ? setup() : mode === 'battle' && !S.dead && S.data.net ? offline() : linkbox();
-      }});
+      }}, ip);
     return link;
   }
   /* Выполняет шаг соединения; ошибка показывается словами, а шаг остаётся прежним. */
@@ -640,15 +642,18 @@
     return out.filter(d => d && d.net && d.log).sort((a, b) => b.at - a.at).slice(0, most);
   }
   const STAGE = {
-    idle: () => [mode === 'over' ? 'Связь прервалась. Соединитесь заново, чтобы открыть друг другу поля.' : mode !== 'setup' ? 'Связь прервалась, партия сохранена. Соединитесь заново: один создаёт код, другой его вставляет.' : 'Браузеры соединяются напрямую. Соперник открывает у себя такой же файл. Нужна общая сеть Wi-Fi.'],
-    host: () => ['1. Отправьте этот код сопернику.\n2. Вставьте его ответный код ниже.', 'Соединить', () => attempt(l => l.finish($('codein').value), 'wait')],
+    idle: () => [mode === 'over' ? 'Связь прервалась. Соединитесь заново, чтобы открыть друг другу поля.' : mode !== 'setup' ? 'Связь прервалась, партия сохранена. Соединитесь заново: один создаёт код, другой его вставляет.' : 'Браузеры соединяются напрямую. Соперник открывает у себя такой же файл. Лучше быть в одной сети Wi-Fi.'],
+    host: () => ['1. Отправьте этот код сопернику.\n2. Вставьте его ответный код ниже.', 'Соединить', () => attempt(async l => {
+      await l.finish($('codein').value);
+      setTimeout(() => { if (l === net.link && !l.ready) { net.note = 'Не соединилось. Нажмите «Начать заново», откройте «Не соединяется?» и впишите IP-адрес.'; linkbox(); } }, 20000);
+    }, 'wait')],
     guest: () => ['Вставьте код, который прислал соперник.', 'Получить ответный код', () => attempt(l => {
       const text = $('codein').value;
       if (net.made.some(c => c && text.replace(/\s+/g, '').includes(c))) throw new Error('Это ваш собственный код. Нужен код соперника.');
       return l.accept(text);
     }, 'reply', 'new')],
     reply: () => ['Отправьте этот ответный код сопернику. Бой станет доступен, когда он его вставит.'],
-    wait: () => ['Соединяемся. Если это дольше минуты, проверьте, что оба в одной сети Wi-Fi (гостевая может не подойти), и начните заново.'],
+    wait: () => ['Соединяемся, обычно это несколько секунд.'],
     open: () => [net.alien ? 'На устройстве соперника этой партии нет. Если он играл в другом браузере, пусть откроет игру там.' : net.mine ? 'Вы готовы, ждём соперника.' : net.theirs ? 'Соперник готов и ждёт вас.' : 'Соединение есть. Расставьте корабли и начинайте бой.']};
   /* Панель соединения: видна при расстановке и когда связь в бою потеряна. */
   function linkbox(focus) {
@@ -658,7 +663,7 @@
     $('linkstate').textContent = stage === 'open' ? 'есть' : 'нет'; $('linknote').textContent = text; $('linkerror').textContent = net.note;
     $('outbox').hidden = stage !== 'host' && stage !== 'reply'; if ($('codeout').value !== net.code) $('codeout').value = net.code;
     $('inbox').hidden = !act; $('linkact').disabled = false; if (act) { $('linkact').textContent = act; $('linkact').onclick = go; }
-    $('hintsbox').hidden = !!S || stage !== 'idle' && stage !== 'open'; $('hints').disabled = !!net.mine; $('copy').textContent = 'Скопировать код';
+    $('ipbox').hidden = stage !== 'idle' && stage !== 'guest'; $('hintsbox').hidden = !!S || stage !== 'idle' && stage !== 'open'; $('hints').disabled = !!net.mine; $('copy').textContent = 'Скопировать код';
     const old = S ? [] : saves().map(d => [`Продолжить бой, ход ${d.ply}`, () => { resume(d); if (linked()) hello(); }, 'wide']);
     const list = stage === 'idle' ? [['Создать партию', () => { $('codein').value = ''; attempt(l => l.offer(), 'host', 'new'); }, 'go'], ['Ввести код', () => { unlink(); $('codein').value = ''; net.stage = 'guest'; net.note = ''; linkbox(true); }], ...old]
       : stage === 'open' ? (net.alien ? [['Бросить эту партию', restart, 'wide']] : net.mine || net.theirs ? [] : old) : [['Начать заново', () => { unlink(); linkbox(true); }, 'wide']];
@@ -696,7 +701,7 @@
     } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) act(); draw(); }
   });
   document.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || ['SELECT', 'TEXTAREA'].includes(e.target.tagName) || $('help').open) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || ['SELECT', 'TEXTAREA', 'INPUT'].includes(e.target.tagName) || $('help').open) return;
     if (e.key === 'Escape' && ask && ask.q.kind === 'skill' && pick !== 'shot') choose(pick);
     else if (/^[1-4]$/.test(e.key)) choose(Object.keys(SKILL)[e.key - 1]);
     else if (/^[rRкК]$/.test(e.key)) { if (held) { rotate++; setup(); } else if (ask && ask.v && ask.v.kind === 'torpedo') { axis = axis === 'row' ? 'column' : 'row'; orders(); draw(); } }

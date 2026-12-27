@@ -87,12 +87,25 @@
     } catch { throw new Error('Код повреждён. Скопируйте его ещё раз целиком.'); }
   };
 
+  /* Браузер прячет свой адрес за именем вида «….local», а точка доступа телефона часто не даёт его узнать.
+     Поэтому к адресам добавляются настоящие: вписанный игроком и обычные адреса раздающих устройств. */
+  const HOTSPOTS = [...Array.from({length: 14}, (_, i) => `172.20.10.${i + 1}`), '192.168.43.1', '192.168.137.1'];
+  const address = text => { const t = text.trim(); return /^(\d{1,3}\.){3}\d{1,3}$/.test(t) && t.split('.').every(v => +v < 256) ? t : null; };
+  const widen = (sdp, list) => {
+    const seen = new Set();
+    return sdp.replace(/^a=candidate:\S+ 1 udp (\d+) \S+ (\d+) typ host.*\r?\n/gmi, (line, rank, port) => {
+      if (seen.has(port)) return line;
+      seen.add(port);
+      return line + list.map((ip, i) => `a=candidate:9${port}${i} 1 udp ${Math.max(1, rank - 1000 - i)} ${ip} ${port} typ host generation 0\r\n`).join('');
+    });
+  };
+
   /* Одно соединение. on.open(), on.message(объект), on.lost() вызываются не раньше, чем канал готов. */
   class Link {
-    constructor(version, on) {
-      this.version = version; this.on = on; this.ready = false; this.closed = false;
+    constructor(version, on, ip = null) {
+      this.ip = ip; this.version = version; this.on = on; this.ready = false; this.closed = false;
       if (typeof RTCPeerConnection !== 'function') throw new Error(Link.BLOCKED);
-      this.pc = new RTCPeerConnection();
+      this.pc = new RTCPeerConnection({iceServers: [{urls: Link.STUN}]});
       this.pc.onconnectionstatechange = () => { if (this.pc.connectionState === 'failed' && this.ready) this.drop(); };
       this.pc.ondatachannel = e => this.use(e.channel);
     }
@@ -103,7 +116,7 @@
       dc.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch { return; } if (!this.closed && m && typeof m === 'object') { open(); this.on.message(m); } };
       if (dc.readyState === 'open') open();
     }
-    /* Адреса собираются за доли секунды: внешние серверы не используются. */
+    /* Ждём не дольше трёх секунд: без интернета сервер, сообщающий внешний адрес, не ответит. */
     async describe(kind, description) {
       const pc = this.pc;
       await pc.setLocalDescription(description);
@@ -112,23 +125,25 @@
         setTimeout(done, 3000);
       });
       if (!/^a=candidate/m.test(pc.localDescription.sdp)) throw new Error(Link.BLOCKED);
-      return pack(kind, this.version, pc.localDescription.sdp);
+      return pack(kind, this.version, this.ip ? widen(pc.localDescription.sdp, [this.ip]) : pc.localDescription.sdp);
     }
     async offer() { this.use(this.pc.createDataChannel('game')); return this.describe(1, await this.pc.createOffer()); }
     async accept(text) {
       const sdp = await unpack(1, this.version, text);
-      try { await this.pc.setRemoteDescription({type: 'offer', sdp}); } catch { throw new Error('Код не подходит. Попросите соперника создать новый.'); }
+      try { await this.pc.setRemoteDescription({type: 'offer', sdp: widen(sdp, HOTSPOTS)}); } catch { throw new Error('Код не подходит. Попросите соперника создать новый.'); }
       return this.describe(2, await this.pc.createAnswer());
     }
     async finish(text) {
       const sdp = await unpack(2, this.version, text);
-      try { await this.pc.setRemoteDescription({type: 'answer', sdp}); } catch { throw new Error('Ответ не подходит к вашему коду. Начните соединение заново.'); }
+      try { await this.pc.setRemoteDescription({type: 'answer', sdp: widen(sdp, HOTSPOTS)}); } catch { throw new Error('Ответ не подходит к вашему коду. Начните соединение заново.'); }
     }
     send(m) { if (this.ready && this.dc.readyState === 'open') this.dc.send(JSON.stringify(m)); }
     drop() { if (this.closed) return; const was = this.ready; this.close(); if (was) this.on.lost(); }
     close() { this.closed = true; this.ready = false; try { this.pc.close(); } catch { /* уже закрыто */ } }
   }
+  /* Только сообщает браузеру его внешний адрес; ходы и расстановки через него не идут. */
+  Link.STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'];
   Link.BLOCKED = 'Здесь браузер запрещает прямое соединение. Скачайте игру файлом и откройте его в обычном браузере.';
 
-  root.SeaNet = {sha256, seal, legal, audit, pack, unpack, Link};
+  root.SeaNet = {sha256, seal, legal, audit, pack, unpack, address, widen, Link};
 })(typeof module === 'object' ? module.exports : window);

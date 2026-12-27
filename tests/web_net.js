@@ -68,6 +68,9 @@ check(SeaNet.legal(g, shot, {...miss, hits: [6]}) && SeaNet.legal(g, {side: 1, k
 (async () => {
   const sdp = 'v=0\r\na=candidate:1 1 udp 1 host.local 5 typ host\r\n', code = await SeaNet.pack(1, '0123abcd', sdp);
   check(await SeaNet.unpack(1, '0123abcd', `Привет! Вот код:\n${code.slice(0, 20)}\n ${code.slice(20)}\nжду`) === sdp, 'код не пережил пересылку');
+  const wide = SeaNet.widen(sdp, ['10.0.0.7']);
+  check(wide.startsWith(sdp) && wide.includes('10.0.0.7 5 typ host') && SeaNet.widen('v=0\r\n', ['10.0.0.7']) === 'v=0\r\n', 'адрес не добавлен');
+  check(SeaNet.address(' 192.168.43.1 ') === '192.168.43.1' && !SeaNet.address('192.168.43.999') && !SeaNet.address('1.2.3.4 x'), 'адрес разобран неверно');
   for (const [kind, version, text] of [[2, '0123abcd', code], [1, 'ffffffff', code], [1, '0123abcd', code.slice(0, -4)], [1, '0123abcd', '']])
     check(await SeaNet.unpack(kind, version, text).then(() => false, e => /[а-я]/.test(e.message)), `код принят: ${kind} ${version}`);
   console.log(`сеть: партий ${games.length}, решений ${games.map(x => x.log.length).join(', ')}`);
