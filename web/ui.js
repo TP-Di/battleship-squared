@@ -2,7 +2,9 @@
 'use strict';
 {
   const {config: cfg, strategy: trained} = DATA, fleet = Sea.prepareFleet(DATA.ships), byId = Object.fromEntries(fleet.map(s => [s.id, s]));
-  const $ = id => document.getElementById(id), N = cfg.board_size, K = cfg.sector_size, M = N / K, ME = 0, BOT = 1, KEY = 'seabattle100-v2';
+  const $ = id => document.getElementById(id), N = cfg.board_size, K = cfg.sector_size, M = N / K, KEY = 'seabattle100-v2', TAB = 'seabattle100-tab';
+  const VERSION = SeaNet.sha256(JSON.stringify([1, DATA.config, DATA.ships])).slice(0, 8);
+  let ME = 0, BOT = 1;             // номера сторон; в сетевой партии первый ход по жребию, поэтому они могут поменяться
   const cell = x => String(Math.floor(x / N)).padStart(2, '0') + '-' + String(x % N).padStart(2, '0');
   const sector = s => `${Math.floor(s / M)}-${s % M}`;
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -11,7 +13,9 @@
   const mouse = matchMedia('(hover:hover) and (pointer:fine)').matches;
 
   let mode = 'setup', placement, mines, held = null, rotate = 0, S = null, cursor = Math.floor(N / 2) * N + N / 2, axis = 'row';
-  let ask = null, pick = 'shot', hint = null, last = {0: [], 1: []}, run = 0, spot = 0, preset = 0;
+  let ask = null, pick = 'shot', hint = null, last = {0: [], 1: []}, run = 0, spot = 0, preset = 0, levelNow = 'strong';
+  /* Как называть соперника: именительный и родительный падеж. */
+  const foe = (form = 0) => (S ? S.data.net : levelNow === 'net') ? ['соперник', 'соперника'][form] : ['бот', 'бота'][form], cap = t => t[0].toUpperCase() + t.slice(1);
   const num = v => v.toLocaleString('ru-RU'), two = v => String(v).padStart(2, '0');
   const plural = (n, one, few, many) => `${n} ${n % 10 === 1 && n % 100 !== 11 ? one : n % 10 > 1 && n % 10 < 5 && (n % 100 < 10 || n % 100 > 20) ? few : many}`;
   const GIFT = {aviation: 'даёт сектор разведки', caliber: 'залп 3×3', main_caliber: 'залп 5×5', torpedo: 'одна торпеда', armor: 'броня держит первый удар', mines: 'пока на плаву, мины действуют', repair: 'один ремонт до 3 клеток', stealth: 'не виден разведке', last_word: 'потопленный отвечает 5×5'};
@@ -145,10 +149,10 @@
     for (let x = 0; x < N * N; x++) { const p = m.at(x); if (m.hit[p]) L.hits.push(x); else if (sunk.has(x)) continue; else if (m.water[p]) L.miss.push(x); else open.add(Sea.sectorOf(x, cfg)); }
     S.sectors.forEach((found, s) => { if (mode !== 'over' && (!found || open.has(s))) L.sectors.set(s, found); });   // проверенный целиком сектор больше не загадка
     m.suspects.forEach(g => { const xs = g.map(p => m.back(p)); L.doubt.push([Math.min(...xs), Math.max(...xs)]); });
-    if (mode === 'over') { const b = S.boards[BOT]; L.left = Object.values(b.placement).flat().filter(x => !b.hits.has(x)); L.mines = b.mines; }
+    if (mode === 'over' && S.boards[BOT]) { const b = S.boards[BOT]; L.left = Object.values(b.placement).flat().filter(x => !b.hits.has(x)); L.mines = b.mines; }
     if (hint) L.heat = hint;
     if (ask) L.aim = aimZone();
-    if (spot) L.spot = S.game.records[BOT].sunk.get(spot) || (mode === 'over' && S.boards[BOT].placement[spot]);
+    if (spot) L.spot = S.game.records[BOT].sunk.get(spot) || (mode === 'over' && S.boards[BOT]?.placement[spot]);
     return L;
   }
   function ownLayers() {
@@ -175,7 +179,7 @@
     if (mode === 'setup') {
       if (held) return ghost().ok ? 'Место подходит.' : 'Сюда нельзя: рядом другой корабль или мина.';
       const id = +Object.keys(placement).find(k => placement[k].includes(x));
-      return id ? card(byId[id]) : mines.includes(x) ? 'Мина: попав в неё, бот теряет следующий выстрел.' : 'Пустая вода.';
+      return id ? card(byId[id]) : mines.includes(x) ? `Мина: попав в неё, ${foe()} теряет следующий выстрел.` : 'Пустая вода.';
     }
     const m = S.scout.model, p = m.at(x), s = Sea.sectorOf(x, cfg), found = S.sectors.get(s);
     const id = [...S.game.records[BOT].sunk].find(([, cells]) => cells.includes(x));
@@ -202,7 +206,7 @@
       const s = byId[li.dataset.id], x = sunk.has(s.id);
       $(x ? 'lost' : 'fleet').append(li); li.firstChild.setAttribute('aria-label', `${s.name}, ${s.area}${x ? ', потоплен' : ''}`);
     }
-    $('fleethead').textContent = mode === 'setup' ? 'Состав флота' : 'Флот бота';
+    $('fleethead').textContent = mode === 'setup' ? 'Состав флота' : `Флот ${foe(1)}`;
     $('fleetleft').textContent = mode === 'setup' ? `${fleet.length} кораблей, ${cfg.fleet_area} клеток` : `в строю ${fleet.length - sunk.size} из ${fleet.length}`;
     const n = skill => fleet.filter(s => s.skill === skill && !sunk.has(s.id)).length;
     $('ship').textContent = spot ? card(byId[spot]) : mode === 'setup' ? `${mouse ? 'Наведите' : 'Нажмите'} на силуэт, чтобы узнать корабль.`
@@ -251,6 +255,7 @@
     return {cells, ok: !cells.some(x => taken.has(x) || mines.includes(x) || Sea.neighbours(x, N).some(y => taken.has(y)))};
   }
   function touchSetup() {
+    if (net.mine) return;          // расстановка уже объявлена сопернику
     if (held) {
       const g = ghost();
       if (!g.ok) return say('Сюда нельзя: корабли не касаются друг друга, мины стоят на пустой воде.');
@@ -268,20 +273,21 @@
   }
   const say = (text, title = 'Расстановка', special = false, warn = false) => { $('order').innerHTML = `<b>${esc(title)}</b>${esc(text)}`; $('order').className = warn ? 'warn' : ''; $('orderline').className = special ? 'order special' : 'order'; };
   function setup() {
-    mode = document.body.dataset.mode = 'setup'; S = null; ask = null; hint = null; spot = 0;
+    mode = document.body.dataset.mode = 'setup'; S = null; ask = null; hint = null; spot = 0; ME = 0; BOT = 1;
     for (const id of ['score', 'counts', 'armsbox', 'ownbox', 'logbox', 'end']) $(id).hidden = true;
     for (const id of ['setupbox', 'skillbox', 'blank']) $(id).hidden = false;
     whose(ME, fleet.length, 'кораблей', 'Расстановка флота');
     say(held ? (held.id ? `«${byId[held.id].name}» поднят. Укажите новое место.` : 'Мина поднята. Укажите новое место.')
-      : 'Нажмите на корабль или мину, чтобы переставить.', held ? 'Перестановка' : 'Ваше поле');
-    tools(held ? [...(held.id ? [['Повернуть', () => { rotate++; setup(); }]] : []), ['Отменить', () => { held = null; setup(); }]] : [['Начать бой', begin, 'go wide']]);
+      : net.mine ? 'Бой начнётся, когда соперник закончит расстановку.' : 'Нажмите на корабль или мину, чтобы переставить.', held ? 'Перестановка' : net.mine ? 'Флот готов' : 'Ваше поле');
+    tools(held ? [...(held.id ? [['Повернуть', () => { rotate++; setup(); }]] : []), ['Отменить', () => { held = null; setup(); }]] : net.mine ? [['Ждём соперника', null], ['Отменить', withdraw]] : [['Начать бой', begin, 'go wide']]);
+    if (levelNow === 'net' && !held && (net.mine || !linked())) $('tools').firstChild.setAttribute('aria-disabled', true);
     $('presets').replaceChildren(...presets.map(([name], i) => {
       const b = document.createElement('button'); b.textContent = name; b.onclick = () => { shuffle(i); $('presets').children[i].focus({preventScroll: true}); };
-      b.setAttribute('aria-pressed', i === preset); return b; }));
+      b.setAttribute('aria-pressed', i === preset); b.disabled = !!net.mine; return b; }));
+    $('fresh').disabled = !!net.mine; $('level').value = levelNow; $('level').disabled = !!net.mine; linkbox();
     legend([['ship', 'Ваш корабль'], ['mine', 'Мина']]); silhouettes(); draw();
   }
-  let levelNow = 'strong';
-  $('level').onchange = () => { levelNow = $('level').value; };
+  $('level').onchange = () => { levelNow = $('level').value; if (levelNow !== 'net') unlink(); setup(); };
   const tools = list => {
     const kept = $('tools').contains(document.activeElement) && document.activeElement.textContent;
     $('tools').replaceChildren(...list.map(([text, act, cls, pressed]) => {
@@ -291,39 +297,58 @@
   };
 
   // --- партия ---
-  function begin() {
+  function begin(e) {
+    if (levelNow === 'net') return declare(e);
     const theirs = SeaBot.placeFleet(fleet, cfg, Math.random, trained);
     battle({seed: Math.floor(Math.random() * 2 ** 31), level: levelNow, log: [], boards: [{ships: placement, mines}, {ships: theirs, mines: Sea.layMines(cfg, theirs, Math.random)}]});
   }
-  const store = () => { try { localStorage.setItem(KEY, JSON.stringify(S.data)); } catch { /* без сохранения игра всё равно идёт */ } };
-  const forget = () => { try { localStorage.removeItem(KEY); } catch { /* нечего удалять */ } };
+  /* У сетевой партии свой ключ с номером стороны: два окна на одном компьютере не затирают друг друга. */
+  const keyOf = d => d && d.net ? `${KEY}-net-${d.net.id}-${d.net.me}` : KEY;
+  const store = () => {
+    const d = S.data, key = keyOf(d);
+    if (d.net) Object.assign(d, {ply: S.game.ply, at: Date.now()});
+    try { localStorage.setItem(key, JSON.stringify(d)); if (d.net) sessionStorage.setItem(TAB, key); } catch { /* без сохранения игра всё равно идёт */ }
+  };
+  const forget = () => { try { localStorage.removeItem(keyOf(S && S.data)); sessionStorage.removeItem(TAB); } catch { /* нечего удалять */ } };
   const pause = ms => new Promise(done => setTimeout(done, ms));
 
   async function battle(data) {
-    const id = ++run, rnd = Sea.random(data.seed);
-    const boards = data.boards.map(b => new Sea.Board(fleet, cfg, b.ships, b.mines.slice()));
+    const id = ++run, rnd = Sea.random(data.seed), far = data.net;
+    [ME, BOT] = far && far.me ? [1, 0] : [0, 1];
+    const boards = data.boards.map(b => b && new Sea.Board(fleet, cfg, b.ships, b.mines.slice()));
     const strategy = data.level === 'easy' ? {...trained, reading: 0} : trained;
-    S = {data, boards, sectors: new Map(), shotAt: new Set(), shots: new Set(), lines: [[], []], stale: [false, false], queue: [], lost: false,
-      bot: new SeaBot.Bot(fleet, cfg, BOT, boards[BOT], rnd, strategy),
+    S = {data, boards, sectors: new Map(), shotAt: new Set(), shots: new Set(), lines: [[], []], stale: [false, false], queue: [], lost: false, inbox: new Map(), lent: 0, kept: net.kept, staff: !far || far.hints,
+      bot: far ? null : new SeaBot.Bot(fleet, cfg, BOT, boards[BOT], rnd, strategy),
       scout: new SeaBot.Bot(fleet, cfg, ME, boards[ME], rnd, {...trained, reading: 0})};
-    S.game = new Sea.Game(fleet, cfg, boards, onEvent);
+    S.game = new Sea.Game(fleet, cfg, boards, onEvent); net.kept = Infinity;
     mode = document.body.dataset.mode = 'battle'; last = {0: [], 1: []}; hint = null; mend = data.mend || 'auto'; spot = 0; pick = 'shot';
     for (const box of ['score', 'counts', 'ownbox', 'logbox', 'armsbox']) $(box).hidden = false;
     for (const box of ['end', 'setupbox', 'skillbox', 'blank']) $(box).hidden = true;
+    $('foe').textContent = cap(foe()); $('foelog').textContent = `Выстрелы ${foe(1)}`; $('log1').setAttribute('aria-label', `Выстрелы ${foe(1)}`);
+    $('fresh').disabled = false; linkbox(); if (far) awake();
     const it = S.game.play();
     let step = it.next(), done = 0;
     while (!step.done) {
       const q = step.value;
-      let value;
-      if (done < data.log.length) value = data.log[done];
-      else {
-        if (!S.live) { S.live = true; panel(); }     // после восстановления панели заполняются сразу
-        if (q.side === BOT) { status(q); await pause(q.kind === 'repair' ? 0 : 260); if (id !== run) return; value = botMove(q); }
+      let value, own;
+      if (q.kind === 'answer' && q.side === ME) value = own = boards[ME][q.how](q.what);    // своё поле отвечает само, и при повторе тоже
+      if (done < data.log.length) {
+        value = data.log[done];
+        if (far && !trusted(q, value, own, done)) return dead('Запись партии повреждена: её не продолжить.');
+      } else {
+        if (!S.live) { S.live = true; panel(); if (far) store(); }     // после восстановления панели заполняются сразу
+        if (far && !net.synced) return offline();
+        if (far && q.side === BOT) { await_(q); value = await hear(done); if (id !== run) return; }
+        else if (q.kind === 'answer') { /* ответ уже готов */ }
+        else if (q.side === BOT) { status(q); await pause(q.kind === 'repair' ? 0 : 260); if (id !== run) return; value = botMove(q); }
         else if (q.kind === 'repair') value = myRepair(q);
         else if (S.queue.length) value = S.queue.shift();                        // цель уже выбрана вместе с умением
         else value = await order(q);
         if (id !== run) return;            // начата другая партия
-        data.log.push(value === undefined ? null : value); store();
+        if (value === undefined && q.side === ME) value = null;
+        if (far && q.side === BOT && !SeaNet.legal(S.game, q, value)) return dead('Пришёл недопустимый ход: эту партию не продолжить.');
+        data.log.push(value); store();
+        if (far && q.side === ME) net.link?.send({t: 'move', id: far.id, i: done, v: value});
       }
       done++; step = it.next(value);
     }
@@ -343,7 +368,7 @@
     return mend === 'auto' ? S.scout.decide(q) : null;
   }
   function onEvent(e) {
-    S.bot.observe(e); S.scout.observe(e);
+    S.bot?.observe(e); S.scout.observe(e);
     if (e.type === 'turn') { S.stale[e.side] = true; if (e.side === ME) S.lost = e.shotLost; if (e.shotLost) note(e.side, 'miss', 'мина: выстрел пропущен'); }
     if (e.type === 'recon') { if (e.side === ME) S.sectors.set(e.sector, e.found); note(e.side, e.found ? 'yes' : 'no', `${sector(e.sector)} разведка: ${e.found ? 'есть' : 'нет'}`); }
     if (e.type === 'shot') {
@@ -364,15 +389,15 @@
     $('ub').style.width = part(mine); $('bb').style.width = part(theirs); $('un').textContent = mine; $('bn').textContent = theirs;
     $('ul').textContent = rest(mine); $('bl').textContent = rest(theirs);
     $('ownleft').textContent = `в строю ${fleet.length - S.game.records[ME].sunk.size} из ${fleet.length}`;
-    for (const s of [ME, BOT]) { const top = S.lines[s][0]?.[0]; $('log' + s).innerHTML = S.lines[s].map(([n, m, t]) => `<li class="${n === top ? 'new' : ''}"><span>${n}</span>${sign(m)}${esc(t)}</li>`).join(''); }
+    for (const s of [ME, BOT]) { const top = S.lines[s][0]?.[0]; $('log' + (s === ME ? 0 : 1)).innerHTML = S.lines[s].map(([n, m, t]) => `<li class="${n === top ? 'new' : ''}"><span>${n}</span>${sign(m)}${esc(t)}</li>`).join(''); }
     const L = enemyLayers(), known = L.miss.length + L.hits.length + L.sunk.flat().length, found = [...S.sectors.values()].filter(Boolean).length;
     legend([['unseen', 'Не проверено', N * N - known], ['seen', 'Пусто', L.miss.length], ['hit', 'Попадание', L.hits.length], ['sunk', 'Потоплен', L.sunk.length],
-      ...(mode === 'over' ? [['left', 'Уцелел', fleet.length - L.sunk.length], ['trap', 'Мина бота']] : [['yes', 'Сектор: есть', [...L.sectors.values()].filter(Boolean).length], ['no', 'Сектор: нет', S.sectors.size - found], ...(L.doubt.length ? [['armor', 'Где-то броня', L.doubt.length]] : []), ['last', 'Ваш последний огонь']])]);
+      ...(mode === 'over' && !S.boards[BOT] ? [] : mode === 'over' ? [['left', 'Уцелел', fleet.length - L.sunk.length], ['trap', `Мина ${foe(1)}`]] : [['yes', 'Сектор: есть', [...L.sectors.values()].filter(Boolean).length], ['no', 'Сектор: нет', S.sectors.size - found], ...(L.doubt.length ? [['armor', 'Где-то броня', L.doubt.length]] : []), ['last', 'Ваш последний огонь']])]);
     silhouettes(); arms();
   }
+  const freeze = () => { ask = null; for (const b of $('tools').children) { b.onclick = null; b.setAttribute('aria-disabled', true); } arms(); };
   const status = q => {
-    ask = null; for (const b of $('tools').children) { b.onclick = null; b.setAttribute('aria-disabled', true); }
-    whose(BOT, S.game.ply, 'бот', `Ход ${S.game.ply} из ${cfg.max_plies}`); say(q.kind === 'sector' ? 'Ведёт разведку.' : 'Выбирает цель.', 'Ходит бот'); arms();
+    freeze(); whose(BOT, S.game.ply, foe(), `Ход ${S.game.ply} из ${cfg.max_plies}`); say(q.kind === 'sector' ? 'Ведёт разведку.' : 'Выбирает цель.', `Ходит ${foe()}`);
   };
 
   // --- приказ игрока ---
@@ -399,7 +424,7 @@
     salvo: {kind: 'salvo', ships: S.game.guns(ME)}, torpedo: {kind: 'torpedo', ships: S.game.torpedoes(ME)}})[skill];
   function order(q) {
     pick = 'shot';
-    if (S.told !== S.game.ply) { S.told = S.game.ply; $('live').textContent = [ME, BOT].map(s => S.lines[s].filter(l => l[0] >= S.game.ply - 2).map(l => `${s === ME ? 'Вы' : 'Бот'}: ${l[2]}`).join('. ')).join('. '); }
+    if (S.told !== S.game.ply) { S.told = S.game.ply; $('live').textContent = [ME, BOT].map(s => S.lines[s].filter(l => l[0] >= S.game.ply - 2).map(l => `${s === ME ? 'Вы' : cap(foe())}: ${l[2]}`).join('. ')).join('. '); }
     return new Promise(resolve => { ask = {q, resolve}; orders(); draw(); });
   }
   function choose(skill) {
@@ -414,8 +439,8 @@
     const wide = mouse && v && v.kind !== 'torpedo' ? 'wide' : '';
     tools([
       ...(v && v.kind === 'torpedo' ? [[mouse ? 'Повернуть (R)' : 'Повернуть', () => { axis = axis === 'row' ? 'column' : 'row'; orders(); draw(); }]] : []),
-      ...(v ? [['Карта штаба', () => { hint = hint ? null : S.scout.model.probabilities(); orders(); draw(); }, wide, !!hint]] : [['Закончить ход', () => answer(null), 'go wide']]),
-      ...(v ? [['Решить за меня', staff, wide || (mouse ? 'wide' : '')]] : []),
+      ...(v && !S.staff ? [] : v ? [['Карта штаба', () => { hint = hint ? null : S.scout.model.probabilities(); orders(); draw(); }, wide, !!hint]] : [['Закончить ход', () => answer(null), 'go wide']]),
+      ...(v && S.staff ? [['Решить за меня', staff, wide || (mouse ? 'wide' : '')]] : []),
       ...(mouse || !v ? [] : [['Огонь ' + (isSector(v) ? sector(Sea.sectorOf(cursor, cfg)) : cell(cursor)), fire, v.kind === 'torpedo' ? 'go' : 'go wide']])]);
   }
   /* Штаб выбирает цель для того, что на экране; умения сам не тратит. */
@@ -440,6 +465,7 @@
     send(cursor);
   }
   function finish() {
+    if (S.data.net) return curtain();
     const r = S.game.result, w = S.bot.model.styleWeights(), top = w.indexOf(Math.max(...w)), won = r.winner === ME;
     mode = document.body.dataset.mode = 'over'; ask = null; tools([['Сыграть ещё', restart, 'go wide']]);
     const title = won ? 'Победа' : r.winner === null ? 'Ничья' : 'Победил бот';
@@ -450,7 +476,204 @@
     $('armsbox').hidden = $('counts').hidden = true;
     $('end').hidden = false; forget(); panel(); draw();
   }
-  function restart() { run++; if (ask) ask = null; forget(); shuffle(0); }
+  /* Конец сетевой партии: стороны открывают расстановки и сверяют их с ответами. */
+  function curtain() {
+    const r = S.game.result, won = r.winner === ME;
+    mode = document.body.dataset.mode = 'over'; freeze(); tools([['Сыграть ещё', restart, 'go wide']]);
+    whose(won || r.winner === null ? ME : BOT, r.plies, 'ходов', 'Партия окончена');
+    $('armsbox').hidden = $('counts').hidden = true; $('end').hidden = false; store();
+    net.link?.send({t: 'reveal', id: S.data.net.id, board: S.data.boards[ME], salt: S.data.net.salt});
+    S.reveal ? unveil(S.reveal) : verdict();
+  }
+  function unveil(m) {
+    S.boards[BOT] = SeaNet.audit(fleet, cfg, S.data.log, BOT, S.data.net.commit, m); S.opened = true;
+    net.link?.send({t: 'seen', id: S.data.net.id}); if (S.sure) forget(); verdict();
+  }
+  function verdict() {
+    const r = S.game.result, title = r.winner === ME ? 'Победа' : r.winner === null ? 'Ничья' : 'Победил соперник', b = S.boards[BOT];
+    say(b ? 'Видны и непотопленные корабли с минами.' : S.opened ? 'Его расстановка не прошла проверку.' : 'Соперник пока не открыл его.', b ? 'Поле соперника открыто' : 'Поле соперника закрыто');
+    $('end').innerHTML = `<h2>${title}: ${r.area[ME]} против ${r.area[BOT]} клеток</h2>
+      <p>${r.reason === 'area' ? `Порог в ${cfg.victory_area} клеток взят.` : 'Исчерпан предел ходов.'}</p>
+      ${b ? '<p>Расстановка соперника совпала со всеми его ответами.</p>' : S.opened ? '<p>Внимание: расстановка соперника не сходится с его ответами в бою.</p>' : '<p>Ответы соперника в бою пока не проверены: для этого он должен открыть поле.</p>'}`;
+    linkbox(); panel(); draw();
+  }
+  function restart() {
+    run++; ask = null;
+    if (S && S.data.net && mode === 'battle' && !S.dead) net.link?.send({t: 'quit', id: S.data.net.id});
+    forget(); net.alien = false; shuffle(0);
+  }
+
+  // --- партия по сети: два браузера, без сервера ---
+  const net = {link: null, stage: 'idle', note: '', code: '', mine: null, theirs: null, alien: false, tail: false, synced: false, kept: Infinity, made: []};
+  const linked = () => !!net.link && net.link.ready;
+  const playing = () => S && S.data.net && !S.dead ? S : null;
+  const word = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), v => v.toString(16).padStart(2, '0')).join('');
+  const sum = log => SeaNet.sha256(JSON.stringify(log));
+  const hello = () => { const g = playing(); net.link.send({t: 'hello', game: g && {id: g.data.net.id, me: g.data.net.me, have: g.data.log.length, sum: sum(g.data.log)}}); };
+  const hear = i => new Promise(done => { S.inbox.has(i) ? done(S.inbox.get(i)) : S.wait = {i, done}; });
+  /* Ответы и ремонт приходят сами, поэтому о них не сообщается. */
+  const await_ = q => { q.kind === 'answer' || q.kind === 'repair' ? freeze() : status(q); draw(); };
+  /* Экран не гаснет во время боя: уснувший телефон рвёт соединение. */
+  const awake = () => { if (playing() && mode === 'battle' && !document.hidden) navigator.wakeLock?.request('screen').catch(() => { /* не разрешено */ }); };
+  document.addEventListener('visibilitychange', awake);
+  addEventListener('beforeunload', e => { if (playing() && mode === 'battle' && linked()) e.preventDefault(); });
+
+  /* Запись партии из памяти или от соперника. Свои ответы должны совпасть с полем, а своих решений
+     соперник может вернуть лишь несколько последних – если браузер не успел их сохранить. */
+  function trusted(q, v, own, i) {
+    if (!SeaNet.legal(S.game, q, v)) return false;
+    if (q.side !== ME) return true;
+    if (q.kind === 'answer') return JSON.stringify(own) === JSON.stringify(v);
+    return i < S.kept || ++S.lent <= 12;
+  }
+  /* Без связи ходы не принимаются: иначе записи сторон могли бы разойтись. */
+  function offline() {
+    run++; freeze(); hint = null; whose(ME, S.game.ply, 'ход', `Ход ${S.game.ply} из ${cfg.max_plies}`);
+    net.alien ? say('На устройстве соперника этой партии нет.', 'Не та партия', false, true) : say('Партия сохранена. Соединитесь с соперником, и бой продолжится.', 'Нет связи');
+    linkbox(); draw();
+  }
+  function fight(d) { const id = run + 1; return battle(d).catch(() => { if (id === run) dead('Партия остановлена: запись не читается.'); }); }
+  function dead(text) {
+    run++; forget(); S.dead = true; freeze(); hint = null; tools([['Новая партия', restart, 'go wide']]);
+    whose(ME, S.game.ply, 'ходов', 'Партия прервана'); say(text, 'Партия прервана', false, true); linkbox(); draw();
+  }
+  /* Флот готов: сопернику уходит только отпечаток расстановки. */
+  function declare(e) {
+    if (net.mine || e && e.detail > 1) return;           // второй щелчок по «Новая партия» попадает сюда же
+    if (!linked()) return say('Сначала соединитесь: создайте партию или вставьте код соперника.', 'Соперника ещё нет', false, true);
+    const board = {ships: placement, mines}, salt = word();
+    net.mine = {board, salt, hints: $('hints').checked, commit: SeaNet.seal(board, salt)};
+    ready(); setup(); meet();
+  }
+  function ready() {
+    const a = net.mine;
+    a.coin = word(); a.seal = SeaNet.sha256(a.coin); a.told = false;
+    net.link.send({t: 'ready', seal: a.seal, hints: a.hints, commit: a.commit});
+  }
+  function withdraw() { if (!net.mine || net.mine.told) return; net.mine = null; net.link?.send({t: 'unready'}); setup(); }
+  /* Оба готовы: первый ход решают два случайных числа. Сначала стороны обменялись их отпечатками,
+     поэтому подобрать своё число под чужое нельзя. */
+  function meet() {
+    const {mine: a, theirs: b} = net;
+    if (!a || !b || mode !== 'setup') return;
+    if (!a.told) { a.told = true; net.link.send({t: 'coin', coin: a.coin, to: b.seal}); setup(); }
+    if (!b.coin) return;
+    const odd = parseInt(a.coin.at(-1), 16) + parseInt(b.coin.at(-1), 16) & 1, me = !!odd === a.coin > b.coin ? 0 : 1, boards = [null, null];
+    boards[me] = a.board; net.synced = true; net.mine = net.theirs = null;
+    fight({seed: 1, level: 'net', log: [], boards, net: {id: SeaNet.sha256([a.coin, b.coin].sort().join()).slice(0, 16), me, hints: a.hints && b.hints, commit: b.commit, salt: a.salt}});
+  }
+  function receive(m) {
+    if (m.t === 'hello' && !S && m.game && !net.mine) {       // соперник ждёт партию, которая здесь только сохранена
+      const kept = saves(99).find(d => d.net.id === m.game.id && d.net.me === 1 - m.game.me);
+      if (kept) { resume(kept); hello(); }
+    }
+    const g = playing(), d = g && g.data;
+    if (m.t === 'hello') {
+      const same = g && m.game && m.game.id === d.net.id && m.game.me === 1 - d.net.me;
+      net.alien = !!g && mode === 'battle' && !same;
+      if (!same) return net.alien ? offline() : linkbox();
+      const {have} = m.game, more = d.log.length - have;
+      net.tail = more < 0;
+      if (more < 0) return;                          // у соперника запись длиннее: он пришлёт остаток
+      if (sum(d.log.slice(0, have)) !== m.game.sum) { net.link.send({t: 'split', id: d.net.id}); return dead('Записи партии у вас и у соперника разошлись.'); }
+      if (more) net.link.send({t: 'tail', id: d.net.id, from: have, list: d.log.slice(have)});
+      net.synced = true; fight(d);
+    } else if (m.t === 'tail') {
+      if (!net.tail || !d || m.id !== d.net.id || m.from !== d.log.length || !Array.isArray(m.list)) return;
+      net.tail = false; net.synced = true; net.kept = d.log.length; d.log.push(...m.list); fight(d);
+    } else if (m.t === 'split') {
+      if (g && m.id === d.net.id) dead('Записи партии у вас и у соперника разошлись.');
+    } else if (m.t === 'ready') {
+      if (![m.seal, m.commit].every(x => /^[0-9a-f]{64}$/.test(x)) || net.mine && net.mine.seal === m.seal) return;
+      net.theirs = {seal: m.seal, hints: m.hints === true, commit: m.commit}; if (net.mine) net.mine.told = false;
+      linkbox(); meet();
+    } else if (m.t === 'coin') {
+      if (!net.mine || !net.theirs || m.to !== net.mine.seal || typeof m.coin !== 'string' || SeaNet.sha256(m.coin) !== net.theirs.seal) return;
+      net.theirs.coin = m.coin; meet();
+    } else if (m.t === 'unready') {                   // своё число уже названо – нужно новое
+      net.theirs = null; if (net.mine && net.mine.told) ready();
+      if (mode === 'setup') setup();
+    } else if (m.t === 'move') {
+      if (!g || m.id !== d.net.id || net.alien) return;
+      g.inbox.set(m.i, m.v);
+      if (g.wait && g.wait.i === m.i) { const {done} = g.wait; g.wait = null; done(m.v); }
+    } else if (m.t === 'reveal') {
+      if (!g || m.id !== d.net.id) return;
+      if (g.opened) return net.link.send({t: 'seen', id: m.id});
+      mode === 'over' ? unveil(m) : g.reveal = m;
+    } else if (m.t === 'seen') {
+      if (g && m.id === d.net.id && mode === 'over') { g.sure = true; if (g.opened) forget(); linkbox(); }
+    } else if (m.t === 'quit' && g && m.id === d.net.id && mode === 'battle') dead('Соперник вышел из партии.');
+  }
+  function unlink(note = '') {
+    net.link?.close();
+    Object.assign(net, {link: null, stage: 'idle', note, code: '', mine: null, theirs: null, alien: false, tail: false, synced: false});
+  }
+  function connect() {
+    unlink();
+    const link = net.link = new SeaNet.Link(VERSION, {
+      open: () => {
+        const inside = $('linkbox').contains(document.activeElement);
+        net.stage = 'open'; net.note = ''; hello();
+        mode === 'setup' ? setup() : linkbox();
+        if (inside) (mode === 'setup' && $('tools').firstChild || $('main')).focus({preventScroll: true});
+      },
+      message: m => { if (link === net.link) receive(m); },
+      lost: () => {
+        if (link !== net.link) return;
+        unlink(mode === 'setup' ? 'Связь прервалась. Соединитесь заново.' : ''); mode === 'setup' ? setup() : mode === 'battle' && !S.dead && S.data.net ? offline() : linkbox();
+      }});
+    return link;
+  }
+  /* Выполняет шаг соединения; ошибка показывается словами, а шаг остаётся прежним. */
+  async function attempt(work, after, busy = true) {
+    const before = net.stage; let link;
+    net.note = ''; if (busy) $('linkact').disabled = true;
+    if (busy === 'new') $('linknote').textContent = 'Готовим код…';
+    try { link = busy === 'new' ? connect() : net.link; net.stage = before; const code = await work(link); if (link !== net.link || link.ready) return; net.code = code || ''; net.made.push(net.code); net.stage = after; }
+    catch (e) { if (link && link !== net.link) return; net.note = e.message; net.stage = before; }
+    linkbox(true);
+  }
+  function saves(most = 2) {
+    const out = [];
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(KEY + '-net-')) out.push(JSON.parse(localStorage.getItem(k))); } } catch { /* сохранений нет */ }
+    return out.filter(d => d && d.net && d.log).sort((a, b) => b.at - a.at).slice(0, most);
+  }
+  const STAGE = {
+    idle: () => [mode === 'over' ? 'Связь прервалась. Соединитесь заново, чтобы открыть друг другу поля.' : mode !== 'setup' ? 'Связь прервалась, партия сохранена. Соединитесь заново: один создаёт код, другой его вставляет.' : 'Браузеры соединяются напрямую. Соперник открывает у себя такой же файл. Нужна общая сеть Wi-Fi.'],
+    host: () => ['1. Отправьте этот код сопернику.\n2. Вставьте его ответный код ниже.', 'Соединить', () => attempt(l => l.finish($('codein').value), 'wait')],
+    guest: () => ['Вставьте код, который прислал соперник.', 'Получить ответный код', () => attempt(l => {
+      const text = $('codein').value;
+      if (net.made.some(c => c && text.replace(/\s+/g, '').includes(c))) throw new Error('Это ваш собственный код. Нужен код соперника.');
+      return l.accept(text);
+    }, 'reply', 'new')],
+    reply: () => ['Отправьте этот ответный код сопернику. Бой станет доступен, когда он его вставит.'],
+    wait: () => ['Соединяемся. Если это дольше минуты, проверьте, что оба в одной сети Wi-Fi (гостевая может не подойти), и начните заново.'],
+    open: () => [net.alien ? 'На устройстве соперника этой партии нет. Если он играл в другом браузере, пусть откроет игру там.' : net.mine ? 'Вы готовы, ждём соперника.' : net.theirs ? 'Соперник готов и ждёт вас.' : 'Соединение есть. Расставьте корабли и начинайте бой.']};
+  /* Панель соединения: видна при расстановке и когда связь в бою потеряна. */
+  function linkbox(focus) {
+    const far = S ? S.data.net && !S.dead && !(S.opened && S.sure) : levelNow === 'net', stage = net.stage, [text, act, go] = STAGE[stage]();
+    $('linkbox').hidden = !far || S && linked() && !net.alien;
+    document.body.classList.toggle('apart', !$('linkbox').hidden && (!!S || stage !== 'open'));
+    $('linkstate').textContent = stage === 'open' ? 'есть' : 'нет'; $('linknote').textContent = text; $('linkerror').textContent = net.note;
+    $('outbox').hidden = stage !== 'host' && stage !== 'reply'; if ($('codeout').value !== net.code) $('codeout').value = net.code;
+    $('inbox').hidden = !act; $('linkact').disabled = false; if (act) { $('linkact').textContent = act; $('linkact').onclick = go; }
+    $('hintsbox').hidden = !!S || stage !== 'idle' && stage !== 'open'; $('hints').disabled = !!net.mine; $('copy').textContent = 'Скопировать код';
+    const old = S ? [] : saves().map(d => [`Продолжить бой, ход ${d.ply}`, () => { resume(d); if (linked()) hello(); }, 'wide']);
+    const list = stage === 'idle' ? [['Создать партию', () => { $('codein').value = ''; attempt(l => l.offer(), 'host', 'new'); }, 'go'], ['Ввести код', () => { unlink(); $('codein').value = ''; net.stage = 'guest'; net.note = ''; linkbox(true); }], ...old]
+      : stage === 'open' ? (net.alien ? [['Бросить эту партию', restart, 'wide']] : net.mine || net.theirs ? [] : old) : [['Начать заново', () => { unlink(); linkbox(true); }, 'wide']];
+    if (S && stage === 'idle') list[0][0] = 'Создать код';
+    $('linktools').replaceChildren(...list.map(([name, f, cls]) => { const b = document.createElement('button'); b.textContent = name; b.onclick = f; if (cls) b.className = cls; return b; }));
+    if (focus === true) (stage === 'guest' ? $('codein') : stage === 'host' || stage === 'reply' ? $('copy') : $('linktools').firstChild || $('main')).focus({preventScroll: true});
+  }
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(net.code); } catch { $('codeout').select(); if (!document.execCommand('copy')) { $('copy').textContent = 'Выделено: скопируйте вручную'; return; } }
+    $('copy').textContent = 'Скопировано';
+  };
+  function resume(d) {
+    const id = run + 1; levelNow = d.net ? 'net' : d.level || 'strong';
+    battle(d).catch(() => { if (id === run) { run++; forget(); shuffle(0); } });
+  }
 
   // --- ввод ---
   const pointer = (canvas, view) => e => {
@@ -473,7 +696,7 @@
     } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!e.repeat) act(); draw(); }
   });
   document.addEventListener('keydown', e => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'SELECT' || $('help').open) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || ['SELECT', 'TEXTAREA'].includes(e.target.tagName) || $('help').open) return;
     if (e.key === 'Escape' && ask && ask.q.kind === 'skill' && pick !== 'shot') choose(pick);
     else if (/^[1-4]$/.test(e.key)) choose(Object.keys(SKILL)[e.key - 1]);
     else if (/^[rRкК]$/.test(e.key)) { if (held) { rotate++; setup(); } else if (ask && ask.v && ask.v.kind === 'torpedo') { axis = axis === 'row' ? 'column' : 'row'; orders(); draw(); } }
@@ -503,8 +726,9 @@
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('help').open) { $('help').open = false; $('help').firstChild.focus(); } });
 
   let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(KEY)); } catch { /* сохранения нет */ }
+  try { saved = JSON.parse(localStorage.getItem(sessionStorage.getItem(TAB) || KEY)); } catch { /* сохранения нет */ }
   document.fonts?.ready.then(repaint);
+  if (!saved && saves().length) levelNow = 'net';      // незаконченный сетевой бой сразу на виду
   shuffle(0);
-  if (saved && saved.log) { const id = run + 1; battle(saved).catch(() => { if (id === run) { run++; forget(); shuffle(0); } }); }
+  if (saved && saved.log) resume(saved);
 }

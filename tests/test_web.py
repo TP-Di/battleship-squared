@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from seabattle.board import random_board
-from seabattle.bot import STALE_LIMIT, Bot, Strategy
+from seabattle.bot import STALE_LIMIT, Bot, Strategy, load_strategy
 from seabattle.rules import (
     Game, GameOver, ReconAnswered, Repaired, ShotAnswered, TurnStarted,
 )
@@ -86,8 +86,19 @@ def test_js_replays_python_games(fleet, cfg):
     print(run.stdout)
 
 
+@needs_node
+def test_network_game_without_server(cfg):
+    """Две стороны знают только свои поля, но играют одну и ту же партию."""
+    data = json.dumps({"config": asdict(cfg), "strategy": asdict(load_strategy()), "ships": json.loads(
+        (ROOT / "data" / "fleet.json").read_text(encoding="utf-8"))["ships"]})
+    run = subprocess.run(["node", str(ROOT / "tests" / "web_net.js")], input=data,
+                         capture_output=True, encoding="utf-8", timeout=120)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "сеть: партий 2" in run.stdout
+
+
 def test_page_is_one_self_contained_file(tmp_path, cfg):
     from seabattle.web import build
     page = build(tmp_path / "game.html").read_text(encoding="utf-8")
-    assert "/*ENGINE*/" not in page and f'"victory_area": {cfg.victory_area}' in page
+    assert "/*ENGINE*/" not in page and "/*NET*/" not in page and f'"victory_area": {cfg.victory_area}' in page
     assert "Джеральд Форд" in page and 'src="' not in page

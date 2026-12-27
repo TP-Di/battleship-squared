@@ -30,6 +30,7 @@ def build(path: Path) -> Path:
     parts = {
         "ENGINE": (WEB_DIR / "engine.js").read_text(encoding="utf-8"),
         "BOT": (WEB_DIR / "bot.js").read_text(encoding="utf-8"),
+        "NET": (WEB_DIR / "net.js").read_text(encoding="utf-8"),
         "DATA": "const DATA = " + json.dumps(data, ensure_ascii=False) + ";",
         "UI": (WEB_DIR / "ui.js").read_text(encoding="utf-8"),
     }
