@@ -200,6 +200,10 @@ class BaseBot:
         """Обычный выстрел, одна клетка."""
         return best_cell(self._values())
 
+    def choose_skill(self, ready: list[str]) -> str | None:
+        """Какое из готовых умений применить; None – приберечь все и стрелять."""
+        return ready[0]
+
     def choose_sector(self) -> Cell:
         """Разведка: какой сектор проверить."""
         return best_cell((self.recon < 0) + 0.01 * self.rng.random(self.recon.shape))

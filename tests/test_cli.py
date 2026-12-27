@@ -55,6 +55,8 @@ class PaperHuman:
             return self.answer(prompt)
         if prompt.startswith(("Разведка", "Ядерный")):
             return f"{len(self.prompts) % 10}-{len(self.prompts) // 10 % 10}"
+        if prompt.startswith("Готовы"):
+            return re.search(r"умения: (\w+)", prompt)[1]
         if prompt.startswith("Торпеда"):
             return self.target() + " стр" if self.targets else ""
         return self.target()

@@ -51,6 +51,7 @@ def test_same_seed_same_game(write):
     ("    def choose_shot(self): return (1.5, 0)\n", "целыми"),
     ("    def choose_salvo(self, ids): return 1, (5, 5)\n", "не стреляет"),
     ("    def choose_torpedo(self, ids): return ids[0], (5, 5), 'up'\n", "row или column"),
+    ("    def choose_skill(self, ready): return 'laser'\n", "не готово"),
     ("    def choose_repair(self): return [(0, 0), (99, 99)]\n", "ремонт"),
     ("    def place(self): return {1: [(0, 0)]}, []\n", "place"),
     ("    def choose_sector(self): return (10, 0)\n", "вне поля"),

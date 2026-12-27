@@ -149,6 +149,7 @@
     return [...mines].sort((a, b) => a - b);
   };
 
+  const SKILLS = ['recon', 'nuke', 'salvo', 'torpedo'];
   /* Партия. records[s] – объявленный ущерб флота стороны s. */
   class Game {
     constructor(fleet, cfg, boards, onEvent) {
@@ -156,11 +157,19 @@
       this.byId = Object.fromEntries(fleet.map(s => [s.id, s]));
       this.records = [0, 1].map(() => ({hits: new Set(), sunk: new Map(), area: 0, repairUsed: false, torpedoes: new Set()}));
       this.ply = 0; this.turns = [0, 0]; this.lost = [false, false]; this.result = null;
+      this.readyAt = [0, 1].map(() => ({recon: cfg.recon_every, nuke: cfg.nuke_every, salvo: cfg.salvo_every, torpedo: cfg.torpedo_from_turn}));
     }
     alive(side, skill) { return this.fleet.filter(s => s.skill === skill && !this.records[side].sunk.has(s.id)).map(s => s.id); }
     wounded(side) {
       const r = this.records[side], sunk = new Set([...r.sunk.values()].flat());
       return [...r.hits].filter(x => !sunk.has(x));
+    }
+    guns(side) { return [...this.alive(side, 'main_caliber'), ...this.alive(side, 'caliber')]; }
+    torpedoes(side) { return this.alive(side, 'torpedo').filter(id => !this.records[side].torpedoes.has(id)); }
+    /* Умения, которые сторона может применить в этом своём ходу. */
+    ready(side) {
+      const able = {recon: true, nuke: true, salvo: this.guns(side).length, torpedo: this.torpedoes(side).length};
+      return SKILLS.filter(s => able[s] && this.turns[side] >= this.readyAt[side][s]);
     }
     * play() { while (!this.result) yield* this.turn(); return this.result; }
     * turn() {
@@ -168,39 +177,41 @@
       this.ply++;
       const shotLost = this.lost[side]; this.lost[side] = false;
       this.emit({type: 'turn', side, turn, ply: this.ply, shotLost});
-      if (turn % c.recon_every === 0) {
-        const total = 1 + this.alive(side, 'aviation').length;
-        for (let i = 0; i < total; i++) {
-          const sector = yield {side, kind: 'sector', left: total - i};
-          this.emit({type: 'recon', side, sector, found: this.boards[1 - side].recon(sector)});
-        }
-      }
-      if (turn % c.nuke_every === 0) {
-        const sector = yield {side, kind: 'nuke'};
-        yield* this.shoot(side, 'nuke', sectorCells(sector, c)[0]);
-      }
-      if (turn % c.salvo_every === 0) {
-        const fired = new Set();
-        while (!this.result) {
-          const ready = [...this.alive(side, 'main_caliber'), ...this.alive(side, 'caliber')].filter(id => !fired.has(id));
-          if (!ready.length) break;
-          const {ship, center} = yield {side, kind: 'salvo', ships: ready};
-          if (!ready.includes(ship)) throw new Error('Этот корабль не может стрелять в залпе');
-          fired.add(ship);
-          yield* this.shoot(side, this.byId[ship].skill, center, null, ship);
-        }
+      for (let ready; !this.result && (ready = this.ready(side)).length;) {
+        const skill = yield {side, kind: 'skill', ready};
+        if (skill === null || skill === undefined) break;
+        if (!ready.includes(skill)) throw new Error('Это умение сейчас не готово');
+        this.readyAt[side][skill] = turn + {recon: c.recon_every, nuke: c.nuke_every, salvo: c.salvo_every, torpedo: 1}[skill];
+        yield* this[skill](side);
       }
       if (!this.result && !shotLost) yield* this.shoot(side, 'normal', yield {side, kind: 'shot'});
-      if (!this.result && turn >= c.torpedo_from_turn) {
-        const ready = this.alive(side, 'torpedo').filter(id => !this.records[side].torpedoes.has(id));
-        const choice = ready.length ? yield {side, kind: 'torpedo', ships: ready} : null;
-        if (choice) {
-          if (!ready.includes(choice.ship)) throw new Error('У этого корабля нет торпеды');
-          this.records[side].torpedoes.add(choice.ship);
-          yield* this.shoot(side, 'torpedo', choice.center, choice.axis, choice.ship);
-        }
-      }
       if (!this.result && this.ply >= c.max_plies) this.finish('limit');
+    }
+    * recon(side) {
+      const total = 1 + this.alive(side, 'aviation').length;
+      for (let i = 0; i < total; i++) {
+        const sector = yield {side, kind: 'sector', left: total - i};
+        this.emit({type: 'recon', side, sector, found: this.boards[1 - side].recon(sector)});
+      }
+    }
+    * nuke(side) { yield* this.shoot(side, 'nuke', sectorCells(yield {side, kind: 'nuke'}, this.cfg)[0]); }
+    * salvo(side) {
+      const fired = new Set();
+      while (!this.result) {
+        const ships = this.guns(side).filter(id => !fired.has(id));
+        if (!ships.length) return;
+        const {ship, center} = yield {side, kind: 'salvo', ships};
+        if (!ships.includes(ship)) throw new Error('Этот корабль не может стрелять в залпе');
+        fired.add(ship);
+        yield* this.shoot(side, this.byId[ship].skill, center, null, ship);
+      }
+    }
+    * torpedo(side) {
+      const ships = this.torpedoes(side), choice = yield {side, kind: 'torpedo', ships};
+      if (!choice) return;
+      if (!ships.includes(choice.ship)) throw new Error('У этого корабля нет торпеды');
+      this.records[side].torpedoes.add(choice.ship);
+      yield* this.shoot(side, 'torpedo', choice.center, choice.axis, choice.ship);
     }
     * shoot(side, kind, center, axis = null, ship = null) {
       yield* this.resolve(side, kind, center, axis, ship);
@@ -232,5 +243,5 @@
       this.emit(this.result);
     }
   }
-  root.Sea = {normalize, prepareFleet, random, neighbours, sectorOf, sectorCells, extent, shotZone, Board, place, layMines, Game};
+  root.Sea = {normalize, prepareFleet, random, neighbours, sectorOf, sectorCells, extent, shotZone, Board, place, layMines, Game, SKILLS};
 })(typeof module === 'object' ? module.exports : window);

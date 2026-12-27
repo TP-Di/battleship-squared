@@ -258,6 +258,14 @@ class Entrant:
             raise RuleError(f"корабль {value} сейчас не стреляет")
         return int(value)
 
+    def choose_skill(self, ready: tuple[str, ...]) -> str | None:
+        def convert(value):
+            if value is not None and value not in ready:
+                raise RuleError(f"умение {value} сейчас не готово")
+            return value
+
+        return self._ask("choose_skill", convert, list(ready))
+
     def choose_sector(self) -> int:
         return self._ask("choose_sector", self._sector)
 
