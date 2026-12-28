@@ -503,7 +503,8 @@
     forget(); net.alien = false; shuffle(0);
   }
 
-  // --- партия по сети: два браузера, без сервера ---
+  // --- партия по сети: браузеры соединяются напрямую, а страница со своего сервера – через него ---
+  const home = window.SEA_SERVER;
   const net = {link: null, stage: 'idle', note: '', code: '', mine: null, theirs: null, alien: false, tail: false, synced: false, kept: Infinity, made: []};
   const linked = () => !!net.link && net.link.ready;
   const playing = () => S && S.data.net && !S.dead ? S : null;
@@ -529,7 +530,7 @@
   /* Без связи ходы не принимаются: иначе записи сторон могли бы разойтись. */
   function offline() {
     run++; freeze(); hint = null; whose(ME, S.game.ply, 'ход', `Ход ${S.game.ply} из ${cfg.max_plies}`);
-    net.alien ? say('На устройстве соперника этой партии нет.', 'Не та партия', false, true) : say('Партия сохранена. Соединитесь с соперником, и бой продолжится.', 'Нет связи');
+    net.alien ? say('На устройстве соперника этой партии нет.', 'Не та партия', false, true) : say(home ? 'Партия сохранена и продолжится сама.' : 'Партия сохранена. Соединитесь с соперником, и бой продолжится.', 'Нет связи');
     linkbox(); draw();
   }
   function fight(d) { const id = run + 1; return battle(d).catch(() => { if (id === run) dead('Партия остановлена: запись не читается.'); }); }
@@ -540,7 +541,7 @@
   /* Флот готов: сопернику уходит только отпечаток расстановки. */
   function declare(e) {
     if (net.mine || e && e.detail > 1) return;           // второй щелчок по «Новая партия» попадает сюда же
-    if (!linked()) return say('Сначала соединитесь: создайте партию или вставьте код соперника.', 'Соперника ещё нет', false, true);
+    if (!linked()) return say(home ? 'Бой можно начать, когда соперник откроет эту страницу.' : 'Сначала соединитесь: создайте партию или вставьте код соперника.', 'Соперника ещё нет', false, true);
     const board = {ships: placement, mines}, salt = word();
     net.mine = {board, salt, hints: $('hints').checked, commit: SeaNet.seal(board, salt)};
     ready(); setup(); meet();
@@ -605,15 +606,15 @@
       if (g && m.id === d.net.id && mode === 'over') { g.sure = true; if (g.opened) forget(); linkbox(); }
     } else if (m.t === 'quit' && g && m.id === d.net.id && mode === 'battle') dead('Соперник вышел из партии.');
   }
-  function unlink(note = '') {
-    net.link?.close();
-    Object.assign(net, {link: null, stage: 'idle', note, code: '', mine: null, theirs: null, alien: false, tail: false, synced: false});
+  function unlink(note = '', link = null) {
+    if (!link) net.link?.close();
+    Object.assign(net, {link, stage: link ? 'server' : 'idle', note, code: '', mine: null, theirs: null, alien: false, tail: false, synced: false});
   }
   function connect() {
     const typed = $('ip').value, ip = SeaNet.address(typed);
     if (typed.trim() && !ip) throw new Error('IP-адрес записан неверно. Пример: 192.168.43.1');
     unlink();
-    const link = net.link = new SeaNet.Link(VERSION, {
+    const on = {
       open: () => {
         const inside = $('linkbox').contains(document.activeElement);
         net.stage = 'open'; net.note = ''; hello();
@@ -623,8 +624,11 @@
       message: m => { if (link === net.link) receive(m); },
       lost: () => {
         if (link !== net.link) return;
-        unlink(mode === 'setup' ? 'Связь прервалась. Соединитесь заново.' : ''); mode === 'setup' ? setup() : mode === 'battle' && !S.dead && S.data.net ? offline() : linkbox();
-      }}, ip);
+        unlink(mode !== 'setup' ? '' : home ? 'Соперник отключился.' : 'Связь прервалась. Соединитесь заново.', home && link); mode === 'setup' ? setup() : mode === 'battle' && !S.dead && S.data.net ? offline() : linkbox();
+      },
+      state: () => { if (link === net.link) linkbox(); }};
+    const link = net.link = home ? new SeaNet.Relay(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname}`, home.build, on) : new SeaNet.Link(VERSION, on, ip);
+    if (home) net.stage = 'server';
     return link;
   }
   /* Выполняет шаг соединения; ошибка показывается словами, а шаг остаётся прежним. */
@@ -654,19 +658,26 @@
     }, 'reply', 'new')],
     reply: () => ['Отправьте этот ответный код сопернику. Бой станет доступен, когда он его вставит.'],
     wait: () => ['Соединяемся, обычно это несколько секунд.'],
+    server: () => [{wait: mode === 'setup' ? 'Отправьте сопернику этот адрес. Когда он откроет страницу, игра соединится сама.' : 'Ждём соперника. Он должен открыть этот адрес в том же браузере, где играл.',
+      full: 'За этим столом уже двое. Закройте лишние вкладки с игрой или добавьте к адресу любое слово: получится отдельный стол.', old: 'Игра на сервере обновилась. Обновите страницу.'}[net.link.state] || 'Ищем сервер. Если это надолго, проверьте, что он запущен.'],
     open: () => [net.alien ? 'На устройстве соперника этой партии нет. Если он играл в другом браузере, пусть откроет игру там.' : net.mine ? 'Вы готовы, ждём соперника.' : net.theirs ? 'Соперник готов и ждёт вас.' : 'Соединение есть. Расставьте корабли и начинайте бой.']};
+  /* Адрес для соперника: localhost у него означал бы его собственное устройство. */
+  const invite = () => (/^(localhost|127\.|\[)/.test(location.host) && home.urls[0] || location.origin) + location.pathname;
   /* Панель соединения: видна при расстановке и когда связь в бою потеряна. */
   function linkbox(focus) {
-    const far = S ? S.data.net && !S.dead && !(S.opened && S.sure) : levelNow === 'net', stage = net.stage, [text, act, go] = STAGE[stage]();
+    const far = S ? S.data.net && !S.dead && !(S.opened && S.sure) : levelNow === 'net';
+    if (home && far && !net.link) connect();
+    const stage = net.stage, asks = stage === 'server' && net.link.state === 'wait', [text, act, go] = STAGE[stage]();
     $('linkbox').hidden = !far || S && linked() && !net.alien;
     document.body.classList.toggle('apart', !$('linkbox').hidden && (!!S || stage !== 'open'));
     $('linkstate').textContent = stage === 'open' ? 'есть' : 'нет'; $('linknote').textContent = text; $('linkerror').textContent = net.note;
-    $('outbox').hidden = stage !== 'host' && stage !== 'reply'; if ($('codeout').value !== net.code) $('codeout').value = net.code;
+    if (stage === 'server') net.code = invite();
+    $('outbox').hidden = stage !== 'host' && stage !== 'reply' && !asks; if ($('codeout').value !== net.code) $('codeout').value = net.code;
     $('inbox').hidden = !act; $('linkact').disabled = false; if (act) { $('linkact').textContent = act; $('linkact').onclick = go; }
-    $('ipbox').hidden = stage !== 'idle' && stage !== 'guest'; $('hintsbox').hidden = !!S || stage !== 'idle' && stage !== 'open'; $('hints').disabled = !!net.mine; $('copy').textContent = 'Скопировать код';
+    $('ipbox').hidden = stage !== 'idle' && stage !== 'guest'; $('hintsbox').hidden = !!S || !['idle', 'open', 'server'].includes(stage); $('hints').disabled = !!net.mine; $('copy').textContent = home ? 'Скопировать адрес' : 'Скопировать код';
     const old = S ? [] : saves().map(d => [`Продолжить бой, ход ${d.ply}`, () => { resume(d); if (linked()) hello(); }, 'wide']);
     const list = stage === 'idle' ? [['Создать партию', () => { $('codein').value = ''; attempt(l => l.offer(), 'host', 'new'); }, 'go'], ['Ввести код', () => { unlink(); $('codein').value = ''; net.stage = 'guest'; net.note = ''; linkbox(true); }], ...old]
-      : stage === 'open' ? (net.alien ? [['Бросить эту партию', restart, 'wide']] : net.mine || net.theirs ? [] : old) : [['Начать заново', () => { unlink(); linkbox(true); }, 'wide']];
+      : stage === 'server' ? old : stage === 'open' ? (net.alien ? [['Бросить эту партию', restart, 'wide']] : net.mine || net.theirs ? [] : old) : [['Начать заново', () => { unlink(); linkbox(true); }, 'wide']];
     if (S && stage === 'idle') list[0][0] = 'Создать код';
     $('linktools').replaceChildren(...list.map(([name, f, cls]) => { const b = document.createElement('button'); b.textContent = name; b.onclick = f; if (cls) b.className = cls; return b; }));
     if (focus === true) (stage === 'guest' ? $('codein') : stage === 'host' || stage === 'reply' ? $('copy') : $('linktools').firstChild || $('main')).focus({preventScroll: true});
@@ -733,7 +744,7 @@
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(sessionStorage.getItem(TAB) || KEY)); } catch { /* сохранения нет */ }
   document.fonts?.ready.then(repaint);
-  if (!saved && saves().length) levelNow = 'net';      // незаконченный сетевой бой сразу на виду
+  if (!saved && (home || saves().length)) levelNow = 'net';      // незаконченный сетевой бой сразу на виду
   shuffle(0);
   if (saved && saved.log) resume(saved);
 }

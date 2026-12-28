@@ -1,5 +1,5 @@
-/* Партия двух браузеров без сервера. Каждый хранит только своё поле: чужое он
-   узнаёт из ответов владельца. Соединение – WebRTC, коды игроки пересылают сами. */
+/* Партия двух браузеров. Каждый хранит только своё поле: чужое он узнаёт из ответов
+   владельца. Соединение – WebRTC по кодам, которые игроки пересылают сами, или свой сервер. */
 'use strict';
 (root => {
   const S = root.Sea || (typeof require === 'function' && require('./engine.js').Sea);
@@ -145,5 +145,40 @@
   Link.STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'];
   Link.BLOCKED = 'Здесь браузер запрещает прямое соединение. Скачайте игру файлом и откройте его в обычном браузере.';
 
-  root.SeaNet = {sha256, seal, legal, audit, pack, unpack, address, widen, Link};
+  /* Соединение через свой сервер (web/server.py): кодов нет, после обрыва подключается сам.
+     on.open() и on.lost() чередуются, on.state() – сменилось состояние: seek, wait, full, old. */
+  class Relay {
+    constructor(url, build, on) {
+      this.on = on; this.ready = false; this.closed = false; this.state = 'seek';
+      this.url = `${url}?build=${build}&seat=${Array.from(crypto.getRandomValues(new Uint8Array(12)), v => v.toString(16)).join('')}`;
+      this.dial();
+    }
+    dial() {
+      const ws = this.ws = new WebSocket(this.url), mine = f => e => { if (ws === this.ws) f(e); };
+      this.listen();
+      ws.onclose = mine(e => this.fail(e.code));
+      ws.onmessage = mine(({data}) => {
+        this.listen();
+        if (data === '.') return ws.send('.');
+        if (data === '-') { this.lose(); return this.turn('wait'); }
+        if (data[0] === '+') { this.lose(); this.round = data.slice(1); this.ready = true; this.state = 'open'; return this.on.open(); }
+        let m; try { m = JSON.parse(data.slice(data.indexOf('|') + 1)); } catch { return; }
+        if (this.ready && m && typeof m === 'object') this.on.message(m);
+      });
+    }
+    /* Сервер подаёт знак каждые пять секунд; долгая тишина – это обрыв, о котором браузер ещё не знает. */
+    listen() { clearTimeout(this.timer); this.timer = setTimeout(() => this.fail(), 15000); }
+    fail(code) {
+      const ws = this.ws; this.ws = null; clearTimeout(this.timer); ws.close(); this.lose();
+      if (this.closed) return;
+      if (code !== 4002) this.timer = setTimeout(() => this.dial(), code === 4003 ? 3000 : 1000);
+      this.turn(code === 4002 ? 'old' : code === 4003 ? 'full' : 'seek');
+    }
+    turn(state) { if (this.state !== state) { this.state = state; this.on.state(); } }
+    lose() { if (this.ready) { this.ready = false; this.state = 'wait'; this.on.lost(); } }
+    send(m) { if (this.ready && this.ws.readyState === 1) this.ws.send(`${this.round}|${JSON.stringify(m)}`); }
+    close() { this.closed = true; this.ready = false; clearTimeout(this.timer); const ws = this.ws; this.ws = null; ws?.close(); }
+  }
+
+  root.SeaNet = {sha256, seal, legal, audit, pack, unpack, address, widen, Link, Relay};
 })(typeof module === 'object' ? module.exports : window);

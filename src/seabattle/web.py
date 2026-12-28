@@ -1,4 +1,4 @@
-"""Сборка HTML-игры в один файл.
+"""Сборка HTML-игры в один файл и сервера с этой игрой внутри – в другой.
 
     python -m seabattle.web
 
@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
+import zlib
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -45,10 +47,21 @@ def build(path: Path) -> Path:
     return path
 
 
+def build_server(page: Path, path: Path) -> Path:
+    game = base64.b64encode(zlib.compress(page.read_bytes(), 9)).decode()
+    text = (WEB_DIR / "server.py").read_text(encoding="utf-8")
+    if text.count("/*GAME*/") != 1:
+        raise ValueError("не удаётся вставить игру в сервер")
+    path.write_text(text.replace("/*GAME*/", game), encoding="utf-8")
+    return path
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Сборка HTML-игры")
     parser.add_argument("--out", type=Path, default=Path("out/seabattle.html"))
-    print(build(parser.parse_args(argv).out))
+    page = build(parser.parse_args(argv).out)
+    print(page)
+    print(build_server(page, page.with_name(f"{page.stem}_server.py")))
 
 
 if __name__ == "__main__":
