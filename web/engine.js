@@ -72,7 +72,8 @@
       this.left = Object.fromEntries(Object.entries(placement).map(([id, c]) => [id, c.length]));
     }
     static problem(fleet, cfg, placement, mines) {
-      const n = cfg.board_size, grid = new Map();
+      const n = cfg.board_size, grid = new Map(), real = x => Number.isInteger(x) && x >= 0 && x < n * n;
+      if (Object.keys(placement).length > fleet.length || ![...Object.values(placement).flat(), ...mines].every(real)) return 'Расстановка выходит за поле';
       for (const s of fleet) {
         const cells = placement[s.id];
         if (!cells) return `«${s.name}» не расставлен`;
@@ -150,7 +151,8 @@
   };
 
   const SKILLS = ['recon', 'nuke', 'salvo', 'torpedo'];
-  /* Партия. records[s] – объявленный ущерб флота стороны s. */
+  /* Партия. records[s] – объявленный ущерб флота стороны s.
+     Если чужого поля нет (boards[s] === null), ответы за оба поля запрашиваются у их владельцев. */
   class Game {
     constructor(fleet, cfg, boards, onEvent) {
       this.fleet = fleet; this.cfg = cfg; this.boards = boards; this.emit = onEvent;
@@ -187,11 +189,12 @@
       if (!this.result && !shotLost) yield* this.shoot(side, 'normal', yield {side, kind: 'shot'});
       if (!this.result && this.ply >= c.max_plies) this.finish('limit');
     }
+    * ask(side, how, what) { return this.boards.includes(null) ? yield {side, kind: 'answer', how, what} : this.boards[side][how](what); }
     * recon(side) {
       const total = 1 + this.alive(side, 'aviation').length;
       for (let i = 0; i < total; i++) {
         const sector = yield {side, kind: 'sector', left: total - i};
-        this.emit({type: 'recon', side, sector, found: this.boards[1 - side].recon(sector)});
+        this.emit({type: 'recon', side, sector, found: yield* this.ask(1 - side, 'recon', sector)});
       }
     }
     * nuke(side) { yield* this.shoot(side, 'nuke', sectorCells(yield {side, kind: 'nuke'}, this.cfg)[0]); }
@@ -218,7 +221,7 @@
       if (this.records.some(r => r.area >= this.cfg.victory_area)) this.finish('area');
     }
     * resolve(side, kind, center, axis, ship) {
-      const enemy = 1 - side, zone = shotZone(kind, center, this.cfg, axis), answer = this.boards[enemy].shot(zone);
+      const enemy = 1 - side, zone = shotZone(kind, center, this.cfg, axis), answer = yield* this.ask(enemy, 'shot', zone);
       const r = this.records[enemy];
       answer.hits.forEach(x => r.hits.add(x));
       answer.sunk.forEach(s => { r.sunk.set(s.id, s.cells); r.area += s.cells.length; });
@@ -227,7 +230,7 @@
       if (!r.repairUsed && this.alive(enemy, 'repair').length && this.wounded(enemy).length) {
         const cells = yield {side: enemy, kind: 'repair'};
         if (cells && cells.length) {
-          this.boards[enemy].repair(cells);
+          this.boards[enemy]?.repair(cells);
           r.repairUsed = true;
           cells.forEach(x => r.hits.delete(x));
           this.emit({type: 'repair', side: enemy, cells});
